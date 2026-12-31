@@ -513,6 +513,7 @@ bool App::init(int argc, char** argv) {
         else if (start_ == "settings") push(make_settings_screen(*this));
         else if (start_ == "quickrace") push(make_quick_race_screen(*this));
         else if (start_ == "eventcreator") push(make_event_creator_screen(*this));
+        else if (start_ == "engineswap") push(make_engine_swap_screen(*this));
         else if (start_ == "campaigncreator") push(make_campaign_creator_screen(*this));
         else if (start_ == "cameraeditor") { // the camera editor: a new camera, or GT4R_CAMERA_EDITOR=<id>'s
             std::vector<gt3r::race::CustomCamera> cams = gt3r::race::load_custom_cameras(config_);

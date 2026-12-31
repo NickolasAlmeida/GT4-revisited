@@ -7,6 +7,7 @@
 #include "gt4r/app/suspend_resume.h"
 #include "gt4r/settings/wheel_choice.h"
 #include "gt4r/app/screen_saves.h"
+#include "gt4r/swap/engine_swap.h"
 #include "app/launcher.h"
 #include "gt4r/app/updates.h"
 #include "gt4r/save/save_library.h"
@@ -115,6 +116,7 @@ public:
             case 9: app.push(make_saves_screen(app)); break;
             case 22: app.push(make_save_editor(app)); break;
             case 27: app.push(make_database_screen(app)); break;
+            case 35: app.push(make_engine_swap_screen(app)); break;
             case 34: app.push(make_achievements_screen()); break;
             case 20: app.push(make_settings_screen(app)); break;
             case 21: app.push(make_settings_screen(app, kModsPage)); break;
@@ -175,6 +177,11 @@ private:
                 add(33, "Campaign creator", MenuIcon::Edit);
             }
             add(27, "Car database", MenuIcon::Car);
+            {
+                const size_t n_swaps = swap::list_installed_swaps(app.data_dir()).size();
+                add(35, "Engine swap", MenuIcon::Tools, 0,
+                    n_swaps ? std::to_string(n_swaps) + (n_swaps == 1 ? " swap" : " swaps") : "12 engines");
+            }
             std::string player;
             try {
                 const auto libraries = app.campaigns().libraries();

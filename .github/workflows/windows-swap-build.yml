@@ -1,0 +1,83 @@
+name: windows-swap-build
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: windows-swap-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: 'true'
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1G
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install ccache
+        shell: pwsh
+        run: ./tools/ci/windows-ccache.ps1
+
+      - name: Setup MSVC environment
+        shell: pwsh
+        run: ./tools/ci/msvc-env.ps1
+
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-win-swap-${{ github.sha }}
+          restore-keys: ccache-win-swap-
+
+      - name: Configure Windows x64 Release
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DGT3R_FETCH_SDL=ON
+          -DGT3R_SDL_SHARED=ON
+          -DGT4R_VERSION_SUFFIX=-swap
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build gt4r, gt4tool, gt4r_tests
+        run: |
+          ccache -z
+          cmake --build build --target gt4r gt4tool gt4r_tests
+          ccache -sv
+
+      - name: Save ccache
+        timeout-minutes: 10
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Run Engine Swap & Unit Tests
+        run: ctest --test-dir build -C Release --output-on-failure --verbose
+
+      - name: Stage Windows binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item build/gt4r.exe dist/
+          Copy-Item build/gt4tool.exe dist/
+          Get-ChildItem build -Recurse -Filter "SDL3.dll" | Select-Object -First 1 | ForEach-Object { Copy-Item $_.FullName dist/ }
+          Get-ChildItem dist
+
+      - name: Upload Windows binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: gt4r-windows-x64-swap
+          path: dist/
+          retention-days: 14

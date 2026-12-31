@@ -605,6 +605,9 @@ std::unique_ptr<Screen> make_quick_race_screen(App& app);
 // The Event creator (screen_event_creator.cpp): the player's own Gran Turismo mode events. Throws FormatError without the
 // disc's database, and on Prologue.
 std::unique_ptr<Screen> make_event_creator_screen(App& app);
+// The Engine Swap Workshop (screen_engine_swap.cpp): swap any built-in or custom engine into any disc or mod car
+// with an interactive 3D engine bay / animated hood preview and instant mod hot-reload.
+std::unique_ptr<Screen> make_engine_swap_screen(App& app);
 // --sweep: the races of a list run one after another in this window, a picture of each
 // (screen_sweep.cpp).
 std::unique_ptr<Screen> make_sweep_screen(const std::string& list, const std::string& out);
