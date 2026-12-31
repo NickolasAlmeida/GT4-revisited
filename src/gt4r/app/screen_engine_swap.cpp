@@ -595,17 +595,17 @@ private:
         req.drive = drive_;
         req.gearbox = gearbox_;
 
+        if (tune_shop_ && tune_shop_->credits < s64(active_engine().price_cr)) {
+            status_ok_ = false;
+            status_msg_ = "Not enough credits (need " + fmt_credits(active_engine().price_cr) + ").";
+            return;
+        }
+
         const swap::SwapInstallResult res = swap::install_engine_swap(app.data_dir(), req, base_mod);
         if (!res.ok) {
             status_ok_ = false;
             status_msg_ = res.error;
             LOG_WARN("Engine Swap install failed: %s", res.error.c_str());
-            return;
-        }
-
-        if (tune_shop_ && tune_shop_->credits < s64(active_engine().price_cr)) {
-            status_ok_ = false;
-            status_msg_ = "Not enough credits (need " + fmt_credits(active_engine().price_cr) + ").";
             return;
         }
 
@@ -619,7 +619,7 @@ private:
             stop_rev_preview(&app.audio().voices());
             const u32 ps_x100 = u32(std::clamp(int(std::lround(req.engine.power_hp * 101.4f)), 1000, 260000));
             const u32 new_w = u32(std::clamp((base_weight_kg_ > 0 ? base_weight_kg_ : 1100) + req.engine.weight_delta_kg, 450, 3500));
-            tune_shop_->on_installed(res.label, req.engine.price_cr, ps_x100, new_w);
+            tune_shop_->on_installed(res.swap_label, req.engine.price_cr, ps_x100, new_w);
             if (audio::AppSound* snd = app.sound()) snd->menu().play("ok");
             app.pop();
             return;
