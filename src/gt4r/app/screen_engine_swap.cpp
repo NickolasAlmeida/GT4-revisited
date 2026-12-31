@@ -944,26 +944,28 @@ private:
             target_rpm = idle + (redline - idle) * (0.24f + 0.76f * std::pow(u, 0.88f));
             load = 1.0f;
         } else if (t < 3.45) {
-            // Real 15 Hz FuelTech/Motorsport ignition-cut corte de giro (RATATATATATA + limiter pops!)
+            // Architecture-adaptive ignition-cut corte de giro (12/15/20 Hz + realistic RPM bounce!)
             const int cut_step = int((t - 2.95) * 60.0);
-            const bool cut_off = (cut_step & 3) >= 2;
-            target_rpm = redline * (cut_off ? 0.978f : 1.012f);
-            load = cut_off ? 0.12f : 1.15f;
-            if ((cut_step & 7) == 2 && cut_step != rev_last_lim_pop_) {
+            const int period = redline <= 7050.0f ? 5 : redline > 8350.0f ? 3 : 4;
+            const int on_f = period >= 5 ? 3 : 2;
+            const bool cut_off = (cut_step % period) >= on_f;
+            target_rpm = redline * (cut_off ? 0.976f : 1.008f);
+            load = cut_off ? 0.14f : 1.06f;
+            if (eng.aspiration == "turbo" && (cut_step % (period * 3)) == on_f && cut_step != rev_last_lim_pop_) {
                 rev_last_lim_pop_ = cut_step;
-                play_oneshot_wav(app.audio().voices(), rev_sounds_.backfire_abs, 0.82f);
+                play_oneshot_wav(app.audio().voices(), rev_sounds_.backfire_abs, 0.38f);
             }
         } else if (t < 4.75) {
             const float u = float((t - 3.45) / 1.30);
             target_rpm = redline - (redline - idle) * std::pow(u, 0.72f);
-            load = 0.28f;
+            load = 0.04f;
             if (!rev_bov_fired_) {
                 rev_bov_fired_ = true;
-                if (eng.aspiration == "turbo") play_oneshot_wav(app.audio().voices(), rev_sounds_.blow_off_abs, 0.92f);
+                if (eng.aspiration == "turbo") play_oneshot_wav(app.audio().voices(), rev_sounds_.blow_off_abs, 0.58f);
             }
-            if (!rev_pop_fired_ && t > 3.55) {
+            if (!rev_pop_fired_ && t > 3.60 && eng.aspiration == "turbo") {
                 rev_pop_fired_ = true;
-                play_oneshot_wav(app.audio().voices(), rev_sounds_.backfire2_abs.empty() ? rev_sounds_.backfire_abs : rev_sounds_.backfire2_abs, 0.88f);
+                play_oneshot_wav(app.audio().voices(), rev_sounds_.backfire2_abs.empty() ? rev_sounds_.backfire_abs : rev_sounds_.backfire2_abs, 0.34f);
             }
         } else {
             stop_rev_preview(&app.audio().voices());
@@ -980,9 +982,11 @@ private:
             const float g_on = std::sin(kHalfPi * L);
             const float g_off = std::cos(kHalfPi * L);
             const float rpm_frac = std::clamp((rev_rpm_ - idle) / std::max(1000.0f, redline - idle), 0.0f, 1.0f);
-            const s16 eng_vol = s16(std::clamp(int(std::lround((0.35f + 0.58f * g_on) * 0x2600)), 0, 0x3FFF));
-            const s16 exh_vol = s16(std::clamp(int(std::lround((0.24f + 0.84f * g_on) * 0x3400)), 0, 0x3FFF));
-            const s16 off_vol = s16(std::clamp(int(std::lround((0.80f * g_off * rpm_frac) * 0x3000)), 0, 0x3FFF));
+            const float off_gate = std::clamp((rpm_frac - 0.12f) / 0.28f, 0.0f, 1.0f);
+            const float idle_hold = (1.0f - off_gate) * 0.46f;
+            const s16 eng_vol = s16(std::clamp(int(std::lround((0.40f + 0.55f * g_on) * 0x2600)), 0, 0x3FFF));
+            const s16 exh_vol = s16(std::clamp(int(std::lround((idle_hold * g_off + 1.02f * g_on + 0.06f * g_off * off_gate) * 0x3400)), 0, 0x3FFF));
+            const s16 off_vol = s16(std::clamp(int(std::lround((0.76f * g_off * off_gate) * 0x3400)), 0, 0x3FFF));
             if (rev_eng_player_.loaded()) {
                 rev_eng_player_.input().rpm = int(rev_rpm_);
                 rev_eng_player_.input().left = rev_eng_player_.input().right = eng_vol;

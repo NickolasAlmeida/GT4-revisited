@@ -306,9 +306,11 @@ private:
     float prev_throttle_ = 0.0f;
     float load_smooth_ = 0.0f;
     float rpm_smooth_ = 0.0f;
+    float last_exh_ref_ = 0.0f;
     bool smooth_init_ = false;
     int decel_pops_ = 0;
     int decel_pop_cd_ = 0;
+    int decel_cooldown_ = 0;
     int heart_count_ = 0;
     float heart_phase_ = 0; // the heartbeat's phase (car + 0x788 for a car of category 3)
 

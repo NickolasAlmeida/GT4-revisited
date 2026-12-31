@@ -278,17 +278,31 @@ TEST(car_sound_custom_automotive_dsp) {
     CHECK(car.report().engine_gain > wot_eng_chase * 1.05f);
     CHECK(car.report().exhaust_gain < wot_exh * 0.90f);
 
-    // 3. Lifting off throttle smoothly crossfades into Off-Load freio-motor & triggers decel pops.
+    // 3. Lifting off throttle smoothly crossfades into Off-Load freio-motor even as GT4 drops exhaust_level to 40%.
     s.throttle = 0.0f;
     s.raw_throttle = 0.0f;
-    for (int i = 0; i < 30; ++i) car.update(s, chase, true);
-    CHECK(car.report().offload_gain > 0.2f);
-    CHECK(car.report().exhaust_gain < wot_exh * 0.55f);
+    s.exhaust_level = 16;
+    for (int i = 0; i < 45; ++i) car.update(s, chase, true);
+    CHECK(car.report().offload_gain > 0.25f);
+    CHECK(car.report().exhaust_gain < wot_exh * 0.25f);
 
-    // 4. Adaptive ignition-cut rev limiter chops exhaust gain sharply on cut frames.
+    // 4. Regression: GT4's 500 RPM rev_limiter hysteresis with foot OFF throttle must NEVER chop the sound!
+    s.rpm = 7800.0f;
+    s.rev_limiter = true;
+    float min_off_lim = 10.0f, max_off_lim = 0.0f;
+    for (int i = 0; i < 12; ++i) {
+        car.update(s, chase, true);
+        min_off_lim = std::min(min_off_lim, car.report().offload_gain);
+        max_off_lim = std::max(max_off_lim, car.report().offload_gain);
+    }
+    CHECK(min_off_lim > 0.25f);
+    CHECK(max_off_lim < min_off_lim * 1.15f);
+
+    // 5. Adaptive ignition-cut rev limiter chops exhaust gain sharply ONLY when on throttle.
     s.rpm = 8000.0f;
     s.throttle = 1.0f;
     s.raw_throttle = 1.0f;
+    s.exhaust_level = 40;
     s.rev_limiter = true;
     float min_lim = 10.0f, max_lim = 0.0f;
     for (int i = 0; i < 12; ++i) {
@@ -298,7 +312,7 @@ TEST(car_sound_custom_automotive_dsp) {
     }
     CHECK(max_lim > min_lim * 3.0f);
 
-    // 5. Soft-knee bus headroom limiter prevents extreme gain clipping.
+    // 6. Soft-knee bus headroom limiter prevents extreme gain clipping.
     s.rev_limiter = false;
     s.exhaust_level = 127;
     car.update(s, chase, true);
