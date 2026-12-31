@@ -239,7 +239,7 @@ TEST(car_sound_custom_automotive_dsp) {
         return p.string();
     };
 
-    gt3r::Vfs vfs;
+    gt3r::Vfs vfs(nullptr);
     gt3r::VoiceMixer mixer;
     audio::CarSound car(vfs, mixer);
     audio::CarSoundFiles files;
@@ -262,8 +262,8 @@ TEST(car_sound_custom_automotive_dsp) {
     s.redline_rpm = 8000.0f;
     s.throttle = 1.0f;
     s.raw_throttle = 1.0f;
-    s.engine_level = 90;
-    s.exhaust_level = 110;
+    s.engine_level = 32;
+    s.exhaust_level = 40;
 
     // 1. Under WOT, On-Load exhaust dominates and Off-Load approaches zero.
     for (int i = 0; i < 20; ++i) car.update(s, chase, true);
@@ -297,4 +297,10 @@ TEST(car_sound_custom_automotive_dsp) {
         max_lim = std::max(max_lim, car.report().exhaust_gain);
     }
     CHECK(max_lim > min_lim * 3.0f);
+
+    // 5. Soft-knee bus headroom limiter prevents extreme gain clipping.
+    s.rev_limiter = false;
+    s.exhaust_level = 127;
+    car.update(s, chase, true);
+    CHECK(car.report().exhaust_gain < 1.20f);
 }
