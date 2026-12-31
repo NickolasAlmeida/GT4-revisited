@@ -14,6 +14,10 @@ TEST(menu_app_button_pages) {
     CHECK(app_button("gtmode", "TopRoot") == AppButton::Menu);     // Gran Turismo mode's map
     CHECK(app_button("arcade", "GameRoot") == AppButton::None);
     CHECK(app_button("gtmode", "HomeRoot") == AppButton::None);
+    CHECK(app_button("gtmode", "TuningRoot") == AppButton::TuneSwap);
+    CHECK(app_button("gtmode", "TuningApplyRoot") == AppButton::TuneSwap);
+    CHECK(select_is_app_button("gtmode", "TuningRoot", false));
+    CHECK(select_is_app_button("gtmode", "TuningApplyRoot", false));
     CHECK(app_button("event", "TopRoot") == AppButton::None);
     CHECK(app_button("option", "KeyconfigRoot") == AppButton::Keys);
     CHECK(app_button("option", "ControllerRoot") == AppButton::Keys);

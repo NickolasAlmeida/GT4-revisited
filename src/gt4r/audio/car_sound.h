@@ -135,6 +135,8 @@ struct CarSoundState {
     // 0.1 a flame starts when a random number under 1 falls under it.
     bool shift_flame = false;
     float afterfire_chance = 0;
+    bool rev_limiter = false;           // ignition/fuel cut active at redline (for motorsport corte de giro)
+    float redline_rpm = 0;              // engine rev limit RPM (0: unknown)
     float contact = 0;                  // the strongest contact this step, 0..1 (under 0.2: none)
     int contact_kind = 0;               // 0, 1, 2: which of the three contact sounds
     std::array<WheelSoundState, 4> wheels{}; // front left, front right, rear left, rear right
@@ -298,6 +300,10 @@ private:
     int engine_level_ = 0, exhaust_level_ = 0;
     race::ExhaustFlames flames_; // the afterfire's flames: the sound's moment and what the race draws
     u32 random_ = 0x2545F491;
+    u32 limiter_phase_ = 0;
+    float prev_throttle_ = 0.0f;
+    int decel_pops_ = 0;
+    int decel_pop_cd_ = 0;
     int heart_count_ = 0;
     float heart_phase_ = 0; // the heartbeat's phase (car + 0x788 for a car of category 3)
 

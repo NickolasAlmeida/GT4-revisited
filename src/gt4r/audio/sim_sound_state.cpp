@@ -107,6 +107,8 @@ CarSoundState sound_state(const sim::Session& session, size_t i, const RaceSound
     // An afterfire's moment (0x3F3368): the shift's end at full throttle; and the car's chance.
     s.shift_flame = c.shift_lockout == 11 && c.throttle.host() > 0.9f;
     if (tables) s.afterfire_chance = tables->afterfire_chance(session.spec(i).b(0x120), c.p.e.boost_max.host() > 0, spec_figures(session.spec(i)).ps);
+    s.rev_limiter = c.rev_limiter != 0;
+    s.redline_rpm = float(c.p.e.rev_limit);
     // The step's strongest contact as the hit sound's recorder keeps it (0x350328 from the collision
     // step), and the landings as the seam publishes them.
     const sim::collide::Body& body = session.body(i);

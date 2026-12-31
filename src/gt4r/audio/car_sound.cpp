@@ -507,8 +507,66 @@ void CarSound::update(const CarSoundState& car, const SoundListener& listener, b
     report_.exhaust_gain = g_exhaust * gain(SoundChannel::Exhaust) * float(exhaust_level_) / 64.0f;
     report_.wind_gain = g_engine * gain(SoundChannel::Wind) * wind;
     report_.wind_rpm = wind_rpm;
-    feed(engine_, car.rpm, report_.engine_gain, at_engine, doppler);
-    feed(exhaust_, car.rpm, report_.exhaust_gain, at_exhaust, doppler);
+
+    // Motorsport custom-engine enhancements (strictly active only for custom mod banks so stock GT4 audio stays bit-exact):
+    //   1. High-RPM near-redline urgency surge ("alta quase pra cortar": +28% exhaust bite from 72% -> 100% redline under load).
+    //   2. Fast 15 Hz ignition-cut rev limiter ("corte de giro": RATATATATATA + limiter pops/flames).
+    //   3. Crisp lift-off / downshift deceleration pops & bangs ("pipocos na reduzida").
+    const bool custom_audio = !files_.mod_engine.empty() || !files_.mod_exhaust.empty();
+    float play_rpm = car.rpm;
+    bool limiter_pop_now = false;
+    bool decel_pop_now = false;
+    if (custom_audio && car.live) {
+        const float redline = car.redline_rpm > 1000.0f ? car.redline_rpm : 7500.0f;
+        const float rpm_ratio = std::clamp(car.rpm / redline, 0.0f, 1.05f);
+        if (rpm_ratio > 0.70f && car.throttle > 0.45f) {
+            const float surge = 1.0f + 0.28f * std::clamp((rpm_ratio - 0.70f) / 0.28f, 0.0f, 1.0f);
+            report_.exhaust_gain *= surge;
+            report_.engine_gain *= 1.0f + 0.14f * std::clamp((rpm_ratio - 0.70f) / 0.28f, 0.0f, 1.0f);
+        }
+        const bool at_limiter = car.rev_limiter || (car.redline_rpm > 1000.0f && car.rpm >= car.redline_rpm - 140.0f && car.throttle > 0.65f);
+        if (at_limiter) {
+            const u32 ph = limiter_phase_ & 3u;
+            ++limiter_phase_;
+            if (ph < 2u) {
+                // Explosive firing pulse
+                report_.exhaust_gain *= 1.16f;
+                play_rpm = car.rpm * 1.014f;
+            } else {
+                // Hard ignition cut (15 Hz RATATATATATA!)
+                report_.exhaust_gain *= 0.14f;
+                report_.engine_gain *= 0.24f;
+                play_rpm = car.rpm * 0.982f;
+                if (ph == 2u && ((limiter_phase_ >> 2) & 1u) == 0u && car.throttle > 0.60f) limiter_pop_now = true;
+            }
+        } else {
+            limiter_phase_ = 0;
+        }
+        // Trigger staggered lift-off / downshift pops when snapping off high throttle at mid-high RPM.
+        if (prev_throttle_ > 0.55f && car.throttle < 0.15f && rpm_ratio > 0.46f) {
+            random_ = random_ * 1103515245u + 12345u;
+            decel_pops_ = 2 + int((random_ >> 16) & 1u);
+            decel_pop_cd_ = 3;
+        }
+        if (decel_pops_ > 0) {
+            if (car.throttle > 0.35f || rpm_ratio < 0.25f) {
+                decel_pops_ = 0;
+            } else if (--decel_pop_cd_ <= 0) {
+                decel_pop_now = true;
+                --decel_pops_;
+                random_ = random_ * 1103515245u + 12345u;
+                decel_pop_cd_ = 7 + int((random_ >> 16) % 7u);
+            }
+        }
+        prev_throttle_ = car.throttle;
+    } else {
+        limiter_phase_ = 0;
+        decel_pops_ = 0;
+        prev_throttle_ = car.throttle;
+    }
+
+    feed(engine_, play_rpm, report_.engine_gain, at_engine, doppler);
+    feed(exhaust_, play_rpm, report_.exhaust_gain, at_exhaust, doppler);
     feed(wind_, wind_rpm, report_.wind_gain, at_engine, doppler);
     const bool mono = mode == OutputMode::Mono;
     engine_.step(&mixer_, mono, effects_), exhaust_.step(&mixer_, mono, effects_), wind_.step(&mixer_, mono, effects_);
@@ -621,12 +679,14 @@ void CarSound::update(const CarSoundState& car, const SoundListener& listener, b
         }
         play_once(landing_fx_, landing * gain(SoundChannel::OnBound) * kLandingGain, g_body, at_body);
     }
-    // An afterfire: given, or as the car's flames start (the flame object's latch, stepped by the program's rule).
+    // An afterfire: given, or as the car's flames start (the flame object's latch, stepped by the program's rule),
+    // plus motorsport ignition-cut limiter / lift-off pops for custom-sound cars.
     flames_.step(car.shift_flame ? car.afterfire_chance : 0.0f);
-    const bool flame = flames_.take_started() || car.afterfire;
+    const bool flame = flames_.take_started() || car.afterfire || limiter_pop_now || decel_pop_now;
     if (flame) {
         random_ = random_ * 1103515245u + 12345u;
-        play_once(backfire_fx_[(random_ >> 16) & 1], kBackfire, g_exhaust, at_exhaust);
+        const float bf_gain = decel_pop_now ? kBackfire * 0.72f : limiter_pop_now ? kBackfire * 0.88f : kBackfire;
+        play_once(backfire_fx_[(random_ >> 16) & 1], bf_gain, g_exhaust, at_exhaust);
     }
 }
 

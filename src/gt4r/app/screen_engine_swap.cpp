@@ -88,8 +88,17 @@ void tint_glb_paint_meshes(scene::Model& model, const std::array<float, 3>& rgb)
 
 class EngineSwapScreen : public Screen {
 public:
-    explicit EngineSwapScreen(App& app) {
+    explicit EngineSwapScreen(App& app, std::optional<TuneShopSwapContext> tune_shop = std::nullopt)
+        : tune_shop_(std::move(tune_shop)) {
         init_catalogs(app);
+        if (tune_shop_ && !tune_shop_->car_label.empty()) {
+            car_.label = tune_shop_->car_label;
+            car_.paint = tune_shop_->paint;
+            hood_open_ = true;
+            hood_anim_ = 0.0f;
+            car_dirty_ = true;
+            refresh_car_stock_stats();
+        }
         apply_debug_env(app);
         setup_lighting();
     }
@@ -211,8 +220,13 @@ public:
         const float bw = std::clamp((s.w - 220.0f) / 4.0f, 66.0f, 102.0f);
         const float bx = s.right() - 4.0f * bw - 4.0f;
         gt3r::UiRect back;
-        gt3r::menu_header(ui, manage_mode_ ? "Installed Swaps" : "Engine Swap Workshop", {}, &back,
-                          manage_mode_ ? "Workshop" : "Back", bx);
+        const std::string header_title = manage_mode_ ? "Installed Swaps"
+            : tune_shop_ ? "Tune Shop — Engine Swap" : "Engine Swap Workshop";
+        const std::string header_note = tune_shop_
+            ? ("Wallet: " + fmt_credits(u32(std::clamp<s64>(tune_shop_->credits, 0, 0x7FFFFFFF))))
+            : std::string();
+        gt3r::menu_header(ui, header_title, header_note, &back,
+                          manage_mode_ ? "Workshop" : (tune_shop_ ? "Tune Shop" : "Back"), bx);
         app.set_back_button(back);
 
         buttons_.clear();
@@ -441,22 +455,26 @@ private:
         const swap::EngineSpec& eng = active_engine();
         const std::string car_name = cars_ ? cars_->name(car_.label) : car_.label;
 
-        rows_.heading("BUILD");
-        rows_.action("Base car", car_name.empty() ? "(None)" : car_name, "Choose car", [this, &app]() {
-            if (!cars_) return;
-            CarPickerOptions opt;
-            opt.title = "Choose Base Car for Swap";
-            opt.now = car_;
-            opt.colors = true;
-            app.push(make_car_picker(app, cars_, std::move(opt), [this](const PickedCar& picked) {
-                if (picked.label != car_.label || picked.paint != car_.paint) {
-                    car_ = picked;
-                    car_dirty_ = true;
-                    refresh_car_stock_stats();
-                    status_msg_.clear();
-                }
-            }));
-        });
+        rows_.heading(tune_shop_ ? "TUNE SHOP — ENGINE SWAP" : "BUILD");
+        if (tune_shop_) {
+            rows_.info("Current car", car_name.empty() ? car_.label : car_name);
+        } else {
+            rows_.action("Base car", car_name.empty() ? "(None)" : car_name, "Choose car", [this, &app]() {
+                if (!cars_) return;
+                CarPickerOptions opt;
+                opt.title = "Choose Base Car for Swap";
+                opt.now = car_;
+                opt.colors = true;
+                app.push(make_car_picker(app, cars_, std::move(opt), [this](const PickedCar& picked) {
+                    if (picked.label != car_.label || picked.paint != car_.paint) {
+                        car_ = picked;
+                        car_dirty_ = true;
+                        refresh_car_stock_stats();
+                        status_msg_.clear();
+                    }
+                }));
+            });
+        }
 
         std::vector<std::string> eng_names;
         eng_names.reserve(engines_.size());
@@ -524,23 +542,32 @@ private:
                      });
 
         const bool already = active_swap_installed();
-        rows_.action(already ? "Update engine swap" : "Install engine swap",
-                     eng.short_name, "Build & hot-reload mod",
-                     [this, &app]() { do_install_swap(app); });
+        if (tune_shop_) {
+            const bool can_afford = tune_shop_->credits >= s64(eng.price_cr);
+            PageRow& buy = rows_.action("Buy & Install Engine Swap",
+                                        fmt_credits(eng.price_cr),
+                                        can_afford ? "Swap engine on your current GT Mode car" : "Not enough credits",
+                                        [this, &app]() { do_install_swap(app); });
+            buy.enabled = can_afford;
+        } else {
+            rows_.action(already ? "Update engine swap" : "Install engine swap",
+                         eng.short_name, "Build & hot-reload mod",
+                         [this, &app]() { do_install_swap(app); });
 
-        PageRow& td = rows_.action("Test drive swap",
-                                   already ? "Tsukuba Circuit" : "Install swap first",
-                                   "Launch solo track test",
-                                   [this, &app]() { launch_test_drive(app, active_swap_label(), car_.paint); });
-        td.enabled = already;
+            PageRow& td = rows_.action("Test drive swap",
+                                       already ? "Tsukuba Circuit" : "Install swap first",
+                                       "Launch solo track test",
+                                       [this, &app]() { launch_test_drive(app, active_swap_label(), car_.paint); });
+            td.enabled = already;
 
-        if (!installed_.empty()) {
-            rows_.action("Manage installed swaps", std::to_string(installed_.size()) + " built",
-                         "Test drive or remove",
-                         [this]() {
-                             manage_mode_ = true;
-                             rows_.selected = 0;
-                         });
+            if (!installed_.empty()) {
+                rows_.action("Manage installed swaps", std::to_string(installed_.size()) + " built",
+                             "Test drive or remove",
+                             [this]() {
+                                 manage_mode_ = true;
+                                 rows_.selected = 0;
+                             });
+            }
         }
     }
 
@@ -576,11 +603,27 @@ private:
             return;
         }
 
+        if (tune_shop_ && tune_shop_->credits < s64(active_engine().price_cr)) {
+            status_ok_ = false;
+            status_msg_ = "Not enough credits (need " + fmt_credits(active_engine().price_cr) + ").";
+            return;
+        }
+
         // Hot-reload mods so the swapped car is immediately playable in GT Mode, Quick Race & Test Drive!
         app.rescan_mods();
         refresh_after_rescan(app);
         status_ok_ = true;
         status_msg_ = "Installed '" + req.base_name + " (" + req.engine.short_name + ")' — Live now!";
+
+        if (tune_shop_ && tune_shop_->on_installed) {
+            stop_rev_preview(&app.audio().voices());
+            const u32 ps_x100 = u32(std::clamp(int(std::lround(req.engine.power_hp * 101.4f)), 1000, 260000));
+            const u32 new_w = u32(std::clamp((base_weight_kg_ > 0 ? base_weight_kg_ : 1100) + req.engine.weight_delta_kg, 450, 3500));
+            tune_shop_->on_installed(res.label, req.engine.price_cr, ps_x100, new_w);
+            if (audio::AppSound* snd = app.sound()) snd->menu().play("ok");
+            app.pop();
+            return;
+        }
     }
 
     void launch_test_drive(App& app, const std::string& swap_label, int paint) {
@@ -861,6 +904,7 @@ private:
         rev_rpm_ = eng.idle_rpm;
         rev_bov_fired_ = false;
         rev_pop_fired_ = false;
+        rev_last_lim_pop_ = -1;
         rev_mixer_ = &app.audio().voices();
     }
 
@@ -895,21 +939,27 @@ private:
             const float u = float((t - 1.35) / 1.60);
             target_rpm = idle + (redline - idle) * (0.24f + 0.76f * std::pow(u, 0.88f));
             load = 1.0f;
-        } else if (t < 3.35) {
-            const float osc = std::sin(float((t - 2.95) * 48.0));
-            target_rpm = redline * (osc > 0.0f ? 1.00f : 0.965f);
-            load = osc > 0.0f ? 1.0f : 0.45f;
-        } else if (t < 4.65) {
-            const float u = float((t - 3.35) / 1.30);
+        } else if (t < 3.45) {
+            // Real 15 Hz FuelTech/Motorsport ignition-cut corte de giro (RATATATATATA + limiter pops!)
+            const int cut_step = int((t - 2.95) * 60.0);
+            const bool cut_off = (cut_step & 3) >= 2;
+            target_rpm = redline * (cut_off ? 0.978f : 1.012f);
+            load = cut_off ? 0.12f : 1.15f;
+            if ((cut_step & 7) == 2 && cut_step != rev_last_lim_pop_) {
+                rev_last_lim_pop_ = cut_step;
+                play_oneshot_wav(app.audio().voices(), rev_sounds_.backfire_abs, 0.82f);
+            }
+        } else if (t < 4.75) {
+            const float u = float((t - 3.45) / 1.30);
             target_rpm = redline - (redline - idle) * std::pow(u, 0.72f);
-            load = 0.32f;
+            load = 0.28f;
             if (!rev_bov_fired_) {
                 rev_bov_fired_ = true;
-                if (eng.aspiration == "turbo") play_oneshot_wav(app.audio().voices(), rev_sounds_.blow_off_abs, 0.90f);
+                if (eng.aspiration == "turbo") play_oneshot_wav(app.audio().voices(), rev_sounds_.blow_off_abs, 0.92f);
             }
-            if (!rev_pop_fired_ && t > 3.44) {
+            if (!rev_pop_fired_ && t > 3.55) {
                 rev_pop_fired_ = true;
-                play_oneshot_wav(app.audio().voices(), rev_sounds_.backfire_abs, 0.85f);
+                play_oneshot_wav(app.audio().voices(), rev_sounds_.backfire2_abs.empty() ? rev_sounds_.backfire_abs : rev_sounds_.backfire2_abs, 0.88f);
             }
         } else {
             stop_rev_preview(&app.audio().voices());
@@ -1128,9 +1178,11 @@ private:
     std::unique_ptr<render::GpuModel> grid_car_gpu_, grid_stand_gpu_;
 
     // Live workshop Rev Engine audio preview state.
+    std::optional<TuneShopSwapContext> tune_shop_;
     bool rev_active_ = false;
     bool rev_bov_fired_ = false;
     bool rev_pop_fired_ = false;
+    int rev_last_lim_pop_ = -1;
     double rev_time_ = 0.0;
     double rev_step_acc_ = 0.0;
     float rev_rpm_ = 900.0f;
@@ -1144,8 +1196,8 @@ private:
 
 } // namespace
 
-std::unique_ptr<Screen> make_engine_swap_screen(App& app) {
-    return std::make_unique<EngineSwapScreen>(app);
+std::unique_ptr<Screen> make_engine_swap_screen(App& app, std::optional<TuneShopSwapContext> tune_shop) {
+    return std::make_unique<EngineSwapScreen>(app, std::move(tune_shop));
 }
 
 } // namespace gt4r

@@ -1046,7 +1046,13 @@ private:
     Way way() const {
         const auto [project, page] = page_id();
         const Way w = menu::app_button(project, page);
-        return w == Way::Online && !(online_ && online_->available()) ? Way::None : w;
+        if (w == Way::Online && !(online_ && online_->available())) return Way::None;
+        if (w == Way::TuneSwap) {
+            if (!runtime_) return Way::None;
+            const auto& g = runtime_->game();
+            if (g.riding_car < 0 || size_t(g.riding_car) >= g.garage.size() || !g.garage[size_t(g.riding_car)].used) return Way::None;
+        }
+        return w;
     }
     // A page whose table the button stands in place of.
     bool table_hidden() const {
@@ -1075,6 +1081,37 @@ private:
         }
         if (way() == Way::Display) return app.push(make_settings_screen(app, kDisplayPage));
         if (way() == Way::Online) return cover(app, make_online_lobby_screen(app, *runtime_));
+        if (way() == Way::TuneSwap) {
+            menu::GameState& g = runtime_->game();
+            if (g.riding_car < 0 || size_t(g.riding_car) >= g.garage.size() || !g.garage[size_t(g.riding_car)].used) return;
+            const int slot_idx = g.riding_car;
+            const menu::GarageEntry& entry = g.garage[size_t(slot_idx)];
+            const bool in_apply = runtime_->current_page() && runtime_->current_page()->name == "TuningApplyRoot";
+            TuneShopSwapContext ctx;
+            ctx.car_label = entry.car;
+            ctx.paint = entry.paint;
+            ctx.credits = g.money;
+            std::weak_ptr<int> life = life_;
+            ctx.on_installed = [this, life, slot_idx, in_apply](const std::string& swap_label, u32 cost_cr, u32 power_ps_x100, u32 weight_kg) {
+                if (!life.lock() || !runtime_) return;
+                menu::GameState& gs = runtime_->game();
+                if (gs.money >= s64(cost_cr)) gs.money -= s64(cost_cr);
+                menu::refresh_mod_cars(*runtime_);
+                if (slot_idx >= 0 && size_t(slot_idx) < gs.garage.size() && gs.garage[size_t(slot_idx)].used) {
+                    menu::GarageEntry& e = gs.garage[size_t(slot_idx)];
+                    e.car = swap_label;
+                    e.power = power_ps_x100;
+                    e.weight = weight_kg;
+                    e.record.reset();
+                    gs.riding_car = slot_idx;
+                    gs.riding_fresh = true;
+                }
+                menu::autosave(*runtime_);
+                if (in_apply) runtime_->key(menu::Key::Cancel);
+            };
+            if (audio::AppSound* sound = app.sound()) sound->menu().play("ok");
+            return cover(app, make_engine_swap_screen(app, std::move(ctx)));
+        }
         // A button configuration's port (0 the first player's, 1 the second's) and device ("DUALSHOCK 2", or a wheel's: "CHEETAH"
         // the Driving Force Pro, "JAGUAR" the Driving Force, "COUGAR" the GT FORCE): that player's controls, at the wheel's settings
         // for a wheel. Vibration and Steering (both players' on one page): the first player's, at the rumble or the steering.
@@ -1172,8 +1209,9 @@ private:
         bool whole = false, over = false;
         const bool prompt = selects && !ui.touch();
         gt3r::UiRect to = menu_button_rect(*app_, ui, x, prompt, whole, over);
-        // Show Select under the button in a side bar, beside it below the picture, or inside it over the page.
+        const bool is_tune_swap = (w == Way::TuneSwap);
         const float inside = prompt && over ? std::ceil(Ui::text_width("{Select}")) + 8 : 0;
+        if (is_tune_swap) to.w = std::max(to.w, 114.0f);
         to.w += inside;
         const gt3r::UiRect b = menu_button_ = slide_menu_button(to);
         ui.touch_first(b);
@@ -1181,11 +1219,13 @@ private:
         const bool hover = app_->mouse_at(mx, my) && b.contains(mx, my);
         fade_menu_button(hover);
         const bool under = b.right() <= x && b.bottom() + 16 <= Ui::kHeight;
+        const char* btn_text = is_tune_swap ? "Engine Swap" : "GT4R menu";
+        const char* btn_text_sel = is_tune_swap ? "Engine Swap {Select}" : "GT4R menu {Select}";
         auto draw = [&](float dx, float dy) {
             const gt3r::UiRect d{b.x + dx, b.y + dy, b.w, b.h};
-            if (ui.touch()) return gt3r::menu_button(ui, d, "GT4R menu", hover);
-            const bool game = draw_game_button(d, inside);
-            if (!game) ui.button(d, inside > 0 ? "GT4R menu {Select}" : "GT4R menu", hover, false);
+            if (ui.touch()) return gt3r::menu_button(ui, d, btn_text, hover);
+            const bool game = !is_tune_swap && draw_game_button(d, inside);
+            if (!game) ui.button(d, inside > 0 ? btn_text_sel : btn_text, hover, is_tune_swap);
             if (!prompt || (over && !game)) return;
             if (over) ui.text(d.right() - inside, d.y + 8, "{Select}", Color{24, 20, 10});
             else if (under) ui.label({d.x, d.bottom(), d.w, 16}, "{Select}", 14, colors::kText, 0.5f);

@@ -605,9 +605,16 @@ std::unique_ptr<Screen> make_quick_race_screen(App& app);
 // The Event creator (screen_event_creator.cpp): the player's own Gran Turismo mode events. Throws FormatError without the
 // disc's database, and on Prologue.
 std::unique_ptr<Screen> make_event_creator_screen(App& app);
+// Context passed when Engine Swap is opened directly from inside GT Mode's Tune Shop.
+struct TuneShopSwapContext {
+    std::string car_label;
+    int paint = 0;
+    s64 credits = 0;
+    std::function<void(const std::string& swap_label, u32 cost_cr, u32 power_ps_x100, u32 weight_kg)> on_installed;
+};
 // The Engine Swap Workshop (screen_engine_swap.cpp): swap any built-in or custom engine into any disc or mod car
 // with an interactive 3D engine bay / animated hood preview and instant mod hot-reload.
-std::unique_ptr<Screen> make_engine_swap_screen(App& app);
+std::unique_ptr<Screen> make_engine_swap_screen(App& app, std::optional<TuneShopSwapContext> tune_shop = std::nullopt);
 // --sweep: the races of a list run one after another in this window, a picture of each
 // (screen_sweep.cpp).
 std::unique_ptr<Screen> make_sweep_screen(const std::string& list, const std::string& out);
