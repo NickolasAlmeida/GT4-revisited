@@ -10,6 +10,7 @@
 #include "gt4r/app/kanji_cells.h"
 #include "gt4r/app/menu_image_key.h"
 #include "gt4r/app/mod_car_pictures.h"
+#include "gt4r/app/tune_swap_tile.h"
 #include "gt4r/app/wheel_icon.h"
 
 #include "base/log.h"
@@ -354,6 +355,8 @@ private:
     }
     // A picture of the page's packs; a mod car's stands in by its body car's, a mod maker's is its own (mod_car_pictures.h).
     const gt3r::Tex1::Image* pack_image(const std::string& path) {
+        if (path == tune_swap_art::kIconPath) return &tune_swap_art::icon_image();
+        if (path == tune_swap_art::kPartsPath) return &tune_swap_art::parts_image();
         const gt3r::Tex1::Image* img = project_->image(page_, path);
         if (!img && app_->db())
             if (const gt3r::Tex1::Image* course = app_->db()->mod_course_image(path)) return course;

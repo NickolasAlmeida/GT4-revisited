@@ -35,6 +35,7 @@
 #include "gt4r/app/options_tiles.h"
 #include "gt4r/app/photo_faces.h"
 #include "gt4r/app/presence.h"
+#include "gt4r/app/tune_swap_tile.h"
 #include "gt4r/net/lobby.h"
 
 #include "base/log.h"
@@ -679,8 +680,8 @@ private:
             const bool keys_on = !loading_ || !loading_->active();
             // Select does the same as the button (where the page's scripts do nothing with it).
             if (player_ && keys_on && m.pressed(PadButton::Select) && select_is_ours()) return use_button(app);
-            // The Options' tiles as ours (app/options_tiles.h), before the keys reach the page.
-            if (player_) options_tiles_.tidy(*runtime_);
+            // The Options' tiles as ours (app/options_tiles.h) & native Engine Swap tile inside Tune Shop Engine tab, before keys reach the page.
+            if (player_) options_tiles_.tidy(*runtime_), tune_swap_tile_.tidy(*runtime_);
             // A button configuration or the Screen page: its table is hidden (hide_key_table); Cross (or Circle) is the button in its place,
             // Triangle (and Square) the page's Cancel, back to the Options; nothing else reaches the page.
             const bool key_page = player_ && table_hidden();
@@ -709,7 +710,10 @@ private:
             if (keys_on && !key_page && live_drawer_) menu_pointer_actions(app.pointer(), *runtime_, boxes_, drag_, page_x_, page_scale_, car_zoom_.get());
             else if (car_zoom_) *car_zoom_ = {};
             // The Options' Screen and Settings: the game's own question over the Options in place of their pages, OK ours.
-            if (player_ && keys_on) options_tiles_.take_accept(*runtime_);
+            if (player_ && keys_on) {
+                options_tiles_.take_accept(*runtime_);
+                if (tune_swap_tile_.take_accept(*runtime_)) return open_tune_swap(app);
+            }
             if (const OptionsTiles::Tile tile = options_tiles_.take_wanted(); tile == OptionsTiles::Tile::Screen) return app.push(make_settings_screen(app, kDisplayPage));
             else if (tile == OptionsTiles::Tile::Controller) return cover(app, make_controls_screen(app, 0, true, ControlsSection::Top, running_game_options(runtime_->game())));
             // The menus run at the program's 60 pictures a second, whatever the display's rate.
@@ -897,7 +901,7 @@ private:
         const float scale = float(Ui::kHeight) / 480.0f, x = (ui.width() - 640 * scale) / 2;
         ui.fill(0, 0, ui.width(), Ui::kHeight, {0, 0, 0});
         if (player_ && table_hidden()) hide_key_table(); // (from the page's first picture)
-        if (player_) options_tiles_.tidy(*runtime_);
+        if (player_) options_tiles_.tidy(*runtime_), tune_swap_tile_.tidy(*runtime_);
         const Uint64 t0 = SDL_GetTicksNS();
         if (advertise_ && advertise_->active()) return advertise_->draw(x, scale);
         movies_->begin_frame();
@@ -1047,11 +1051,6 @@ private:
         const auto [project, page] = page_id();
         const Way w = menu::app_button(project, page);
         if (w == Way::Online && !(online_ && online_->available())) return Way::None;
-        if (w == Way::TuneSwap) {
-            if (!runtime_) return Way::None;
-            const auto& g = runtime_->game();
-            if (g.riding_car < 0 || size_t(g.riding_car) >= g.garage.size() || !g.garage[size_t(g.riding_car)].used) return Way::None;
-        }
         return w;
     }
     // A page whose table the button stands in place of.
@@ -1081,37 +1080,6 @@ private:
         }
         if (way() == Way::Display) return app.push(make_settings_screen(app, kDisplayPage));
         if (way() == Way::Online) return cover(app, make_online_lobby_screen(app, *runtime_));
-        if (way() == Way::TuneSwap) {
-            menu::GameState& g = runtime_->game();
-            if (g.riding_car < 0 || size_t(g.riding_car) >= g.garage.size() || !g.garage[size_t(g.riding_car)].used) return;
-            const int slot_idx = g.riding_car;
-            const menu::GarageEntry& entry = g.garage[size_t(slot_idx)];
-            const bool in_apply = runtime_->current_page() && runtime_->current_page()->name == "TuningApplyRoot";
-            TuneShopSwapContext ctx;
-            ctx.car_label = entry.car;
-            ctx.paint = entry.paint;
-            ctx.credits = g.money;
-            std::weak_ptr<int> life = life_;
-            ctx.on_installed = [this, life, slot_idx, in_apply](const std::string& swap_label, u32 cost_cr, u32 power_ps_x100, u32 weight_kg) {
-                if (!life.lock() || !runtime_) return;
-                menu::GameState& gs = runtime_->game();
-                if (gs.money >= s64(cost_cr)) gs.money -= s64(cost_cr);
-                menu::refresh_mod_cars(*runtime_);
-                if (slot_idx >= 0 && size_t(slot_idx) < gs.garage.size() && gs.garage[size_t(slot_idx)].used) {
-                    menu::GarageEntry& e = gs.garage[size_t(slot_idx)];
-                    e.car = swap_label;
-                    e.power = power_ps_x100;
-                    e.weight = weight_kg;
-                    e.record.reset();
-                    gs.riding_car = slot_idx;
-                    gs.riding_fresh = true;
-                }
-                menu::autosave(*runtime_);
-                if (in_apply) runtime_->key(menu::Key::Cancel);
-            };
-            if (audio::AppSound* sound = app.sound()) sound->menu().play("ok");
-            return cover(app, make_engine_swap_screen(app, std::move(ctx)));
-        }
         // A button configuration's port (0 the first player's, 1 the second's) and device ("DUALSHOCK 2", or a wheel's: "CHEETAH"
         // the Driving Force Pro, "JAGUAR" the Driving Force, "COUGAR" the GT FORCE): that player's controls, at the wheel's settings
         // for a wheel. Vibration and Steering (both players' on one page): the first player's, at the rumble or the steering.
@@ -1209,9 +1177,7 @@ private:
         bool whole = false, over = false;
         const bool prompt = selects && !ui.touch();
         gt3r::UiRect to = menu_button_rect(*app_, ui, x, prompt, whole, over);
-        const bool is_tune_swap = (w == Way::TuneSwap);
         const float inside = prompt && over ? std::ceil(Ui::text_width("{Select}")) + 8 : 0;
-        if (is_tune_swap) to.w = std::max(to.w, 114.0f);
         to.w += inside;
         const gt3r::UiRect b = menu_button_ = slide_menu_button(to);
         ui.touch_first(b);
@@ -1219,13 +1185,11 @@ private:
         const bool hover = app_->mouse_at(mx, my) && b.contains(mx, my);
         fade_menu_button(hover);
         const bool under = b.right() <= x && b.bottom() + 16 <= Ui::kHeight;
-        const char* btn_text = is_tune_swap ? "Engine Swap" : "GT4R menu";
-        const char* btn_text_sel = is_tune_swap ? "Engine Swap {Select}" : "GT4R menu {Select}";
         auto draw = [&](float dx, float dy) {
             const gt3r::UiRect d{b.x + dx, b.y + dy, b.w, b.h};
-            if (ui.touch()) return gt3r::menu_button(ui, d, btn_text, hover);
-            const bool game = !is_tune_swap && draw_game_button(d, inside);
-            if (!game) ui.button(d, inside > 0 ? btn_text_sel : btn_text, hover, is_tune_swap);
+            if (ui.touch()) return gt3r::menu_button(ui, d, "GT4R menu", hover);
+            const bool game = draw_game_button(d, inside);
+            if (!game) ui.button(d, inside > 0 ? "GT4R menu {Select}" : "GT4R menu", hover, false);
             if (!prompt || (over && !game)) return;
             if (over) ui.text(d.right() - inside, d.y + 8, "{Select}", Color{24, 20, 10});
             else if (under) ui.label({d.x, d.bottom(), d.w, 16}, "{Select}", 14, colors::kText, 0.5f);
@@ -1514,7 +1478,40 @@ private:
     u64 gate_start_ = 0, drawn_frame_ = 0, darkened_frame_ = 0;
     int project_sel_ = 0, page_sel_ = 0, state_ = 0;
     bool player_ = false; // the game itself
+    void open_tune_swap(App& app) {
+        if (!runtime_) return;
+        menu::GameState& g = runtime_->game();
+        if (g.riding_car < 0 || size_t(g.riding_car) >= g.garage.size() || !g.garage[size_t(g.riding_car)].used) return;
+        const int slot_idx = g.riding_car;
+        const menu::GarageEntry& entry = g.garage[size_t(slot_idx)];
+        TuneShopSwapContext ctx;
+        ctx.car_label = entry.car;
+        ctx.paint = entry.paint;
+        ctx.credits = g.money;
+        std::weak_ptr<int> life = life_;
+        ctx.on_installed = [this, life, slot_idx](const std::string& swap_label, u32 cost_cr, u32 power_ps_x100, u32 weight_kg) {
+            if (!life.lock() || !runtime_) return;
+            menu::GameState& gs = runtime_->game();
+            if (gs.money >= s64(cost_cr)) gs.money -= s64(cost_cr);
+            menu::refresh_mod_cars(*runtime_);
+            if (slot_idx >= 0 && size_t(slot_idx) < gs.garage.size() && gs.garage[size_t(slot_idx)].used) {
+                menu::GarageEntry& e = gs.garage[size_t(slot_idx)];
+                e.car = swap_label;
+                e.power = power_ps_x100;
+                e.weight = weight_kg;
+                e.record.reset();
+                gs.riding_car = slot_idx;
+                gs.riding_fresh = true;
+            }
+            menu::autosave(*runtime_);
+            runtime_->key(menu::Key::Cancel);
+        };
+        if (audio::AppSound* sound = app.sound()) sound->menu().play("ok");
+        cover(app, make_engine_swap_screen(app, std::move(ctx)));
+    }
+
     OptionsTiles options_tiles_; // the Options' Screen and Settings tiles
+    TuneSwapTile tune_swap_tile_; // native Engine Swap tile inside Tune Shop's Engine category
     bool full_ = false, start_run_ = false, start_boot_ = false;
     std::string start_photo_, start_car_;
     std::unique_ptr<PhotoFaces> photos_; // a photo's preview (Photo Lab)

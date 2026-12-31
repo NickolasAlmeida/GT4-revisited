@@ -15,12 +15,11 @@
 
 namespace gt4r::menu {
 
-enum class AppButton { None, Menu, Keys, Display, Online, TuneSwap };
+enum class AppButton { None, Menu, Keys, Display, Online };
 
 inline AppButton app_button(std::string_view project, std::string_view page) {
     if ((project == "arcade" && page == "TopRoot") || (project == "prologue" && page == "SchoolRoot") || (project == "gtmode" && page == "TopRoot"))
         return AppButton::Menu;
-    if (project == "gtmode" && (page == "TuningRoot" || page == "TuningApplyRoot")) return AppButton::TuneSwap;
     if (project == "option" && (page == "KeyconfigRoot" || page == "ControllerRoot" || page == "SteeringRoot")) return AppButton::Keys;
     if (project == "option" && page == "ScreenRoot") return AppButton::Display;
     if (project == "option" && page == "NetRoot") return AppButton::Online;
@@ -39,8 +38,7 @@ inline bool select_is_app_button(std::string_view project, std::string_view page
     switch (app_button(project, page)) {
     case AppButton::Keys:
     case AppButton::Display:
-    case AppButton::Online:
-    case AppButton::TuneSwap: return true;
+    case AppButton::Online: return true;
     case AppButton::Menu: return project == "prologue" ? !in_ring : project != "gtmode" || !quick_menu;
     default: return false;
     }
