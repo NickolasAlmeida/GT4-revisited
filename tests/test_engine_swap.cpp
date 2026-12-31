@@ -318,3 +318,78 @@ TEST(car_sound_custom_automotive_dsp) {
     car.update(s, chase, true);
     CHECK(car.report().exhaust_gain < 1.20f);
 }
+
+TEST(hd_engine_synth_48khz_fmod_playback) {
+    // Build a synthetic 2-track 48 kHz .hdeng bank (ExtOn + ExtOff) and verify parsing + VoiceMixer aux rendering.
+    std::vector<u8> raw;
+    auto push_u32 = [&](u32 v) {
+        const size_t o = raw.size();
+        raw.resize(o + 4);
+        std::memcpy(raw.data() + o, &v, 4);
+    };
+    auto push_f32 = [&](float v) {
+        const size_t o = raw.size();
+        raw.resize(o + 4);
+        std::memcpy(raw.data() + o, &v, 4);
+    };
+    raw.insert(raw.end(), {'H', 'D', 'E', 'N'});
+    push_u32(1);     // version
+    push_u32(48000); // sample rate
+    push_u32(2);     // 2 tracks
+    push_f32(950.0f);
+    push_f32(8000.0f);
+    push_f32(1.0f);
+    push_u32(2); // has_ext_off
+
+    constexpr u32 kFrames = 480;
+    for (u32 t = 0; t < 2; ++t) {
+        push_u32(t);                       // 0=ExtOn, 1=ExtOff
+        push_u32(1);                       // mono
+        push_u32(t * kFrames * 2u);        // byte offset into PCM
+        push_u32(kFrames);                 // frames
+        push_f32(4000.0f);                 // root_rpm
+        push_f32(500.0f);                  // min_rpm
+        push_f32(9000.0f);                 // max_rpm
+        push_f32(0.8f);                    // base_gain
+        for (int k = 0; k < 32; ++k) push_f32(1.0f);
+    }
+    for (u32 t = 0; t < 2; ++t) {
+        for (u32 i = 0; i < kFrames; ++i) {
+            const float ph = float(i) * 2.0f * 3.14159265f * (t == 0 ? 4.0f : 2.0f) / float(kFrames);
+            const s16 smp = s16(std::lround(std::sin(ph) * 20000.0f));
+            raw.push_back(u8(smp & 0xFF));
+            raw.push_back(u8((smp >> 8) & 0xFF));
+        }
+    }
+
+    auto bank = audio::HdEngineBank::parse(raw);
+    CHECK(bank != nullptr);
+    CHECK(bank->tracks.size() == 2);
+    CHECK(bank->has_bank(audio::HdTrackBank::ExtOn));
+    CHECK(bank->has_bank(audio::HdTrackBank::ExtOff));
+
+    auto synth = std::make_shared<audio::HdEngineSynth>();
+    synth->set_bank(bank);
+    audio::HdEngineState hs;
+    hs.live = true;
+    hs.rpm = 4500.0f;
+    hs.throttle = 1.0f;
+    hs.redline_rpm = 8000.0f;
+    hs.gain_l = hs.gain_r = 0.8f;
+    synth->set_state(hs);
+
+    std::vector<float> out(2048 * 2, 0.0f);
+    synth->render(out.data(), 2048, 1.0f);
+    float peak = 0.0f;
+    for (float v : out) peak = std::max(peak, std::fabs(v));
+    CHECK(peak > 0.05f);
+
+    synth->silence();
+    for (int i = 0; i < 6; ++i) {
+        std::fill(out.begin(), out.end(), 0.0f);
+        synth->render(out.data(), 2048, 1.0f);
+    }
+    float peak_after = 0.0f;
+    for (float v : out) peak_after = std::max(peak_after, std::fabs(v));
+    CHECK(peak_after < 0.01f);
+}

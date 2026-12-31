@@ -341,6 +341,18 @@ bool CarSound::load(const CarSoundFiles& files) {
     } else {
         offload_.set_bank({});
     }
+    // Check for an Assetto Corsa-grade 48 kHz PCM .hdeng bank right beside custom swap banks.
+    // When present, HdEngineSynth plays uncompressed 48 kHz stereo float audio directly through
+    // HdAudioBus (SDL3 32-bit float stereo) with zero PS2 4-bit ADPCM degradation!
+    if (hd_synth_) hd_synth_->set_bank({});
+    if (const std::string hd_path = hd_bank_path_for(files_.mod_engine, files_.mod_exhaust); !hd_path.empty()) {
+        if (auto hd_bank = HdEngineBank::load_file(hd_path)) {
+            if (!hd_synth_) hd_synth_ = std::make_shared<HdEngineSynth>();
+            hd_synth_->set_bank(std::move(hd_bank));
+            hd_aux_id_ = HdAudioBus::instance().add(hd_synth_);
+            LOG_INFO("Loaded 48 kHz HD engine bank: %s", hd_path.c_str());
+        }
+    }
     engine_level_ = exhaust_level_ = 0;
     smooth_init_ = false;
     load_smooth_ = 0.0f;
@@ -665,14 +677,38 @@ void CarSound::update(const CarSoundState& car, const SoundListener& listener, b
         prev_throttle_ = car.raw_throttle >= 0.0f ? car.raw_throttle : car.throttle;
     }
 
-    feed(engine_, play_rpm, report_.engine_gain, at_engine, doppler);
-    feed(exhaust_, play_rpm, report_.exhaust_gain, at_exhaust, doppler);
-    if (offload_.loaded()) feed(offload_, play_rpm, report_.offload_gain, at_exhaust, doppler);
+    if (hd_synth_ && hd_synth_->loaded()) {
+        // Drive 48 kHz Stereo Float FMOD-style HD Engine Synthesizer directly (bypassing PS2 ADPCM)!
+        const float raw_th = std::clamp(car.raw_throttle >= 0.0f ? car.raw_throttle : car.throttle, 0.0f, 1.0f);
+        const bool in_car = (view == SoundView::InCarTarget);
+        const float base_gain = in_car ? (g_engine * gain(SoundChannel::Engine)) : (g_exhaust * gain(SoundChannel::Exhaust));
+        const Placement& pat = in_car ? at_engine : at_exhaust;
+        HdEngineState hs;
+        hs.live = car.live;
+        hs.rpm = car.rpm;
+        hs.throttle = raw_th;
+        hs.redline_rpm = car.redline_rpm;
+        hs.rev_limiter = car.rev_limiter;
+        hs.in_car = in_car;
+        hs.doppler = doppler;
+        // Scale cleanly with VoiceMixer master & Effects bus gain so in-game volume sliders work natively!
+        HdAudioBus::instance().set_master_gain(mixer_.master_volume() * mixer_.bus_gain(gt3r::VoiceBus::Effects) * 1.45f);
+        const float hd_level = std::clamp(base_gain * 1.15f, 0.0f, 1.45f);
+        hs.gain_l = pat.left * hd_level;
+        hs.gain_r = pat.right * hd_level;
+        hs.turbo_level = car.live ? std::clamp(float(car.turbine_level) / 128.0f, 0.0f, 1.0f) : 0.0f;
+        hs.turbo_pitch = std::clamp(float(car.turbine_pitch) / 6144.0f, 0.45f, 2.2f);
+        hd_synth_->set_state(hs);
+    } else {
+        feed(engine_, play_rpm, report_.engine_gain, at_engine, doppler);
+        feed(exhaust_, play_rpm, report_.exhaust_gain, at_exhaust, doppler);
+        if (offload_.loaded()) feed(offload_, play_rpm, report_.offload_gain, at_exhaust, doppler);
+        engine_.step(&mixer_, mode == OutputMode::Mono, effects_);
+        exhaust_.step(&mixer_, mode == OutputMode::Mono, effects_);
+        if (offload_.loaded()) offload_.step(&mixer_, mode == OutputMode::Mono, effects_);
+    }
     feed(wind_, wind_rpm, report_.wind_gain, at_engine, doppler);
-    const bool mono = mode == OutputMode::Mono;
-    engine_.step(&mixer_, mono, effects_), exhaust_.step(&mixer_, mono, effects_);
-    if (offload_.loaded()) offload_.step(&mixer_, mono, effects_);
-    wind_.step(&mixer_, mono, effects_);
+    wind_.step(&mixer_, mode == OutputMode::Mono, effects_);
     if (target && sound_log()) {
         const auto& e = engine_.input();
         const auto& x = exhaust_.input();
@@ -825,6 +861,11 @@ void CarSound::stop_loops() {
 }
 
 void CarSound::stop() {
+    if (hd_aux_id_ != 0) {
+        HdAudioBus::instance().remove(hd_aux_id_);
+        hd_aux_id_ = 0;
+    }
+    if (hd_synth_) hd_synth_->silence();
     engine_.stop(mixer_);
     exhaust_.stop(mixer_);
     offload_.stop(mixer_);

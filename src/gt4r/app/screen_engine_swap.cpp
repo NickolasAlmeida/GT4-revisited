@@ -10,6 +10,7 @@
 #include "gt4r/app/car_picker.h"
 #include "gt4r/app/page.h"
 #include "gt4r/audio/car_sound.h"
+#include "gt4r/audio/hd_engine_synth.h"
 #include "gt4r/audio/layer_player.h"
 #include "gt4r/audio/sound_pack.h"
 #include "gt4r/formats/db/mod_cars.h"
@@ -859,6 +860,17 @@ private:
         if (!rev_sounds_.exhaust_abs.empty()) exh_bank = audio::read_mod_bank(rev_sounds_.exhaust_abs);
         if (!rev_sounds_.offload_abs.empty()) off_bank = audio::read_mod_bank(rev_sounds_.offload_abs);
 
+        // Prefer 48 kHz uncompressed Assetto Corsa .hdeng bank when present!
+        if (const std::string hd_path = audio::hd_bank_path_for(rev_sounds_.engine_abs, rev_sounds_.exhaust_abs); !hd_path.empty()) {
+            if (auto hd_bank = audio::HdEngineBank::load_file(hd_path)) {
+                if (!rev_hd_synth_) rev_hd_synth_ = std::make_shared<audio::HdEngineSynth>();
+                rev_hd_synth_->set_bank(std::move(hd_bank));
+                audio::HdAudioBus::instance().set_master_gain(
+                    app.audio().voices().master_volume() * app.audio().voices().bus_gain(gt3r::VoiceBus::Effects) * 1.45f);
+                rev_hd_aux_id_ = audio::HdAudioBus::instance().add(rev_hd_synth_);
+            }
+        }
+
         // Fall back to disc banks for this engine's sound_id if custom .engn hasn't been generated yet.
         if ((!eng_bank || !exh_bank) && app.vfs() && eng.sound_id > 0) {
             char sid[16];
@@ -876,15 +888,17 @@ private:
             }
         }
 
-        if (!eng_bank && !exh_bank) {
+        if (!(rev_hd_synth_ && rev_hd_synth_->loaded()) && !eng_bank && !exh_bank) {
             status_ok_ = false;
             status_msg_ = "No sound bank available for " + eng.short_name;
             return;
         }
-        if (eng_bank) rev_eng_player_.set_bank(std::move(eng_bank));
-        if (exh_bank) rev_exh_player_.set_bank(std::move(exh_bank));
-        if (off_bank) rev_off_player_.set_bank(std::move(off_bank));
-        else rev_off_player_.set_bank({});
+        if (!(rev_hd_synth_ && rev_hd_synth_->loaded())) {
+            if (eng_bank) rev_eng_player_.set_bank(std::move(eng_bank));
+            if (exh_bank) rev_exh_player_.set_bank(std::move(exh_bank));
+            if (off_bank) rev_off_player_.set_bank(std::move(off_bank));
+            else rev_off_player_.set_bank({});
+        }
 
         // Start turbo spool loop if available for turbo engines.
         if (eng.aspiration == "turbo" && !rev_sounds_.turbo_abs.empty()) {
@@ -987,23 +1001,36 @@ private:
             const s16 eng_vol = s16(std::clamp(int(std::lround((0.40f + 0.55f * g_on) * 0x2600)), 0, 0x3FFF));
             const s16 exh_vol = s16(std::clamp(int(std::lround((idle_hold * g_off + 1.02f * g_on + 0.06f * g_off * off_gate) * 0x3400)), 0, 0x3FFF));
             const s16 off_vol = s16(std::clamp(int(std::lround((0.76f * g_off * off_gate) * 0x3400)), 0, 0x3FFF));
-            if (rev_eng_player_.loaded()) {
-                rev_eng_player_.input().rpm = int(rev_rpm_);
-                rev_eng_player_.input().left = rev_eng_player_.input().right = eng_vol;
-                rev_eng_player_.input().dry = false;
-                rev_eng_player_.step(&app.audio().voices());
-            }
-            if (rev_exh_player_.loaded()) {
-                rev_exh_player_.input().rpm = int(rev_rpm_);
-                rev_exh_player_.input().left = rev_exh_player_.input().right = exh_vol;
-                rev_exh_player_.input().dry = false;
-                rev_exh_player_.step(&app.audio().voices());
-            }
-            if (rev_off_player_.loaded()) {
-                rev_off_player_.input().rpm = int(rev_rpm_);
-                rev_off_player_.input().left = rev_off_player_.input().right = off_vol;
-                rev_off_player_.input().dry = false;
-                rev_off_player_.step(&app.audio().voices());
+            if (rev_hd_synth_ && rev_hd_synth_->loaded()) {
+                audio::HdEngineState hs;
+                hs.live = true;
+                hs.rpm = rev_rpm_;
+                hs.throttle = std::clamp(load, 0.0f, 1.0f);
+                hs.redline_rpm = redline;
+                hs.rev_limiter = (t >= 2.95 && t < 3.45);
+                hs.in_car = false;
+                hs.doppler = 1.0f;
+                hs.gain_l = hs.gain_r = 0.85f;
+                rev_hd_synth_->set_state(hs);
+            } else {
+                if (rev_eng_player_.loaded()) {
+                    rev_eng_player_.input().rpm = int(rev_rpm_);
+                    rev_eng_player_.input().left = rev_eng_player_.input().right = eng_vol;
+                    rev_eng_player_.input().dry = false;
+                    rev_eng_player_.step(&app.audio().voices());
+                }
+                if (rev_exh_player_.loaded()) {
+                    rev_exh_player_.input().rpm = int(rev_rpm_);
+                    rev_exh_player_.input().left = rev_exh_player_.input().right = exh_vol;
+                    rev_exh_player_.input().dry = false;
+                    rev_exh_player_.step(&app.audio().voices());
+                }
+                if (rev_off_player_.loaded()) {
+                    rev_off_player_.input().rpm = int(rev_rpm_);
+                    rev_off_player_.input().left = rev_off_player_.input().right = off_vol;
+                    rev_off_player_.input().dry = false;
+                    rev_off_player_.step(&app.audio().voices());
+                }
             }
             if (rev_turbo_voice_.valid()) {
                 const float boost_frac = std::clamp((rev_rpm_ - idle) / std::max(1000.0f, redline - idle), 0.0f, 1.0f) * load;
@@ -1016,12 +1043,20 @@ private:
     }
 
     void stop_rev_preview(gt3r::VoiceMixer* voices = nullptr) {
+        if (rev_hd_aux_id_ != 0) {
+            audio::HdAudioBus::instance().remove(rev_hd_aux_id_);
+            rev_hd_aux_id_ = 0;
+        }
         gt3r::VoiceMixer* m = voices ? voices : rev_mixer_;
         if (m) {
             rev_eng_player_.stop(*m);
             rev_exh_player_.stop(*m);
             rev_off_player_.stop(*m);
             if (rev_turbo_voice_.valid()) m->stop(rev_turbo_voice_);
+        }
+        if (rev_hd_synth_) {
+            rev_hd_synth_->silence();
+            rev_hd_synth_->set_bank({});
         }
         rev_turbo_voice_ = {};
         rev_turbo_bank_.reset();
@@ -1211,6 +1246,8 @@ private:
     audio::LayerPlayer rev_eng_player_;
     audio::LayerPlayer rev_exh_player_;
     audio::LayerPlayer rev_off_player_;
+    std::shared_ptr<audio::HdEngineSynth> rev_hd_synth_;
+    u32 rev_hd_aux_id_ = 0;
     audio::EffectBank rev_turbo_bank_;
     gt3r::VoiceId rev_turbo_voice_;
     gt3r::VoiceMixer* rev_mixer_ = nullptr;

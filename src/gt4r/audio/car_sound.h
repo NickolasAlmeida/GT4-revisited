@@ -23,6 +23,7 @@
 //                               non-zero byte at +9) and the MUFFLER row's byte at +6 (0..3)
 
 #include "audio/surround_cue.h"
+#include "gt4r/audio/hd_engine_synth.h"
 #include "gt4r/audio/layer_player.h"
 #include "gt4r/audio/race_tables.h"
 #include "gt4r/audio/sound_driver.h"
@@ -230,7 +231,8 @@ public:
         banks_ = std::move(banks);
         effect_cache_ = std::move(effects);
     }
-    bool loaded() const { return engine_.loaded() || exhaust_.loaded() || offload_.loaded(); }
+    bool loaded() const { return (hd_synth_ && hd_synth_->loaded()) || engine_.loaded() || exhaust_.loaded() || offload_.loaded(); }
+    bool hd_loaded() const { return hd_synth_ && hd_synth_->loaded(); }
     const CarSoundFiles& files() const { return files_; }
 
     // The race's tables and levels (flat ones until set).
@@ -296,6 +298,8 @@ private:
     std::shared_ptr<const RaceMix> mix_;
     CarSoundFiles files_;
     LayerPlayer engine_, exhaust_, offload_, wind_;
+    std::shared_ptr<HdEngineSynth> hd_synth_;
+    u32 hd_aux_id_ = 0;
     std::shared_ptr<EngineBanks> banks_;
     std::shared_ptr<EffectCache> effect_cache_;
     bool wind_tried_ = false;
