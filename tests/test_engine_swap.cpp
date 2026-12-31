@@ -1,8 +1,11 @@
 #include "test_framework.h"
 
+#include "gt4r/audio/car_sound.h"
+#include "gt4r/audio/sound_pack.h"
 #include "gt4r/formats/db/mod_cars.h"
 #include "gt4r/swap/engine_model.h"
 #include "gt4r/swap/engine_swap.h"
+#include "vfs/vfs.h"
 
 #include <cmath>
 #include <filesystem>
@@ -112,6 +115,10 @@ TEST(engine_swap_format_and_install_roundtrip) {
         f << "ENGN";
     }
     {
+        std::ofstream f(sounds_dir / "k20t_offload.engn", std::ios::binary);
+        f << "ENGN";
+    }
+    {
         std::ofstream f(sounds_dir / "bov_flutter.wav", std::ios::binary);
         f << "RIFF";
     }
@@ -147,6 +154,7 @@ TEST(engine_swap_format_and_install_roundtrip) {
         CHECK(parsed->weight_kg && *parsed->weight_kg == 958);
         CHECK(parsed->drive && *parsed->drive == 0); // FR
         CHECK(parsed->exhaust_banks[0] == "sounds/k20t_exhaust.engn");
+        CHECK(parsed->offload_bank == "sounds/k20t_offload.engn");
         CHECK(parsed->effects[size_t(audio::CarEffect::BlowOff)] == "sounds/bov_flutter.wav");
     }
 
@@ -208,4 +216,85 @@ TEST(engine_swap_procedural_3d_models_and_hood_split) {
     const gt3r::render::Vec3 placed = bay_xf.transform_point({0.0f, 0.0f, 0.0f});
     CHECK(placed.z < -0.5f && placed.z > -2.0f);
     CHECK(placed.y > 0.2f && placed.y < 0.9f);
+}
+
+TEST(car_sound_custom_automotive_dsp) {
+    const auto dir = gt4r::test::fresh("car_sound_dsp");
+    // Build a tiny valid 2-layer ENGN bank via make_sound_bank() to exercise real CarSound loading & DSP.
+    std::vector<audio::SoundLayer> layers;
+    for (int rpm : {1200, 6000}) {
+        audio::SoundLayer l;
+        l.name = "test_" + std::to_string(rpm);
+        l.rpm = rpm;
+        l.adpcm.assign(64, 0);
+        l.adpcm[1] = 4;
+        l.adpcm[49] = 3;
+        layers.push_back(std::move(l));
+    }
+    const Bytes bank = audio::make_sound_bank(layers);
+    const auto write_bank = [&](const char* name) {
+        const auto p = dir / name;
+        std::ofstream f(p, std::ios::binary);
+        f.write(reinterpret_cast<const char*>(bank.data()), std::streamsize(bank.size()));
+        return p.string();
+    };
+
+    gt3r::Vfs vfs;
+    gt3r::VoiceMixer mixer;
+    audio::CarSound car(vfs, mixer);
+    audio::CarSoundFiles files;
+    files.engine = "sound/engine/00001";
+    files.exhaust = "sound/normal0/00001";
+    files.mod_engine = write_bank("eng.engn");
+    files.mod_exhaust = write_bank("exh.engn");
+    files.mod_offload = write_bank("off.engn");
+    CHECK(car.load(files));
+    CHECK(car.offload().loaded());
+
+    audio::SoundListener chase;
+    chase.kind = audio::SoundListener::Kind::Chase;
+    chase.position = {0, 1.5f, -6.0f};
+    audio::SoundListener incar = chase;
+    incar.kind = audio::SoundListener::Kind::InCar;
+
+    audio::CarSoundState s;
+    s.rpm = 5500.0f;
+    s.redline_rpm = 8000.0f;
+    s.throttle = 1.0f;
+    s.raw_throttle = 1.0f;
+    s.engine_level = 90;
+    s.exhaust_level = 110;
+
+    // 1. Under WOT, On-Load exhaust dominates and Off-Load approaches zero.
+    for (int i = 0; i < 20; ++i) car.update(s, chase, true);
+    const float wot_exh = car.report().exhaust_gain;
+    const float wot_off = car.report().offload_gain;
+    const float wot_eng_chase = car.report().engine_gain;
+    CHECK(wot_exh > 0.3f);
+    CHECK(wot_off < 0.05f);
+
+    // 2. Camera balance: InCar emphasises front engine bay and warms rear exhaust.
+    car.update(s, incar, true);
+    CHECK(car.report().engine_gain > wot_eng_chase * 1.05f);
+    CHECK(car.report().exhaust_gain < wot_exh * 0.90f);
+
+    // 3. Lifting off throttle smoothly crossfades into Off-Load freio-motor & triggers decel pops.
+    s.throttle = 0.0f;
+    s.raw_throttle = 0.0f;
+    for (int i = 0; i < 30; ++i) car.update(s, chase, true);
+    CHECK(car.report().offload_gain > 0.2f);
+    CHECK(car.report().exhaust_gain < wot_exh * 0.55f);
+
+    // 4. Adaptive ignition-cut rev limiter chops exhaust gain sharply on cut frames.
+    s.rpm = 8000.0f;
+    s.throttle = 1.0f;
+    s.raw_throttle = 1.0f;
+    s.rev_limiter = true;
+    float min_lim = 10.0f, max_lim = 0.0f;
+    for (int i = 0; i < 12; ++i) {
+        car.update(s, chase, true);
+        min_lim = std::min(min_lim, car.report().exhaust_gain);
+        max_lim = std::max(max_lim, car.report().exhaust_gain);
+    }
+    CHECK(max_lim > min_lim * 3.0f);
 }

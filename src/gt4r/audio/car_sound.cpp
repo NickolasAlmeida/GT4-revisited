@@ -57,6 +57,7 @@ CarSoundFiles files_of(ByteSpan engine, ByteSpan muffler, ByteSpan turbine, Byte
 CarSoundFiles with_banks(CarSoundFiles f, const db::ModCarDef* car) {
     if (car) {
         f.mod_engine = car->file_path(car->engine_bank);
+        f.mod_offload = car->file_path(car->offload_bank);
         const auto& specific = car->exhaust_banks[size_t(f.muffler)];
         f.mod_exhaust = car->file_path(specific.empty() ? car->exhaust_banks[0] : specific);
         for (size_t i = 0; i < f.recordings.size(); ++i) f.recordings[i] = car->file_path(car->effects[i]);
@@ -326,7 +327,24 @@ bool CarSound::load(const CarSoundFiles& files) {
     };
     engine_.set_bank(selected(files_.mod_engine, files_.engine));
     exhaust_.set_bank(selected(files_.mod_exhaust, files_.exhaust));
+    if (!files_.mod_offload.empty()) {
+        std::shared_ptr<const gt3r::sound::EngineBank> ob;
+        const std::string key = "mod:" + files_.mod_offload;
+        if (banks_) {
+            auto [it, fresh] = banks_->try_emplace(key);
+            if (fresh) it->second = read_mod_bank(files_.mod_offload);
+            ob = it->second;
+        } else {
+            ob = read_mod_bank(files_.mod_offload);
+        }
+        offload_.set_bank(std::move(ob));
+    } else {
+        offload_.set_bank({});
+    }
     engine_level_ = exhaust_level_ = 0;
+    smooth_init_ = false;
+    load_smooth_ = 0.0f;
+    rpm_smooth_ = 0.0f;
     if (!wind_tried_) {
         wind_tried_ = true;
         if (const auto w = bank(kWindBank)) wind_.set_bank(w);
@@ -508,68 +526,134 @@ void CarSound::update(const CarSoundState& car, const SoundListener& listener, b
     report_.wind_gain = g_engine * gain(SoundChannel::Wind) * wind;
     report_.wind_rpm = wind_rpm;
 
-    // Motorsport custom-engine enhancements (strictly active only for custom mod banks so stock GT4 audio stays bit-exact):
-    //   1. High-RPM near-redline urgency surge ("alta quase pra cortar": +28% exhaust bite from 72% -> 100% redline under load).
-    //   2. Fast 15 Hz ignition-cut rev limiter ("corte de giro": RATATATATATA + limiter pops/flames).
-    //   3. Crisp lift-off / downshift deceleration pops & bangs ("pipocos na reduzida").
-    const bool custom_audio = !files_.mod_engine.empty() || !files_.mod_exhaust.empty();
+    // Motorsport custom-engine Automotive Audio DSP (strictly active only for custom mod banks
+    // so stock GT4 disc audio and SPU2 tests stay 100% bit-exact):
+    //   1. Asymmetric one-pole load & RPM smoothing (fast ~35ms tip-in, ~95ms lift-off -> zero clicks / zipper noise).
+    //   2. True equal-power On-Load vs Off-Load crossfade (sin/cos of smoothed load) between straight-pipe
+    //      exhaust_ (WOT load) and hollow metallic offload_ (engine-braking / freio-motor).
+    //   3. Camera-aware spectral balance (InCar cockpit emphasises front mechanical intake/bay & warms rear exhaust;
+    //      Chase/exterior unleashes full straight-pipe roar + near-redline urgency surge from 68% -> 100% RPM).
+    //   4. Architecture-adaptive ignition-cut rev limiter (12 Hz V8 <=7000, 15 Hz turbos, 20 Hz 9k screamers + pops).
+    //   5. Staggered lift-off / downshift deceleration pops & bangs ("pipocos na reduzida").
+    //   6. Soft-knee headroom limiter above 0.92 gain to eliminate digital clipping when layers sum together.
+    const bool custom_audio = !files_.mod_engine.empty() || !files_.mod_exhaust.empty() || !files_.mod_offload.empty();
     float play_rpm = car.rpm;
     bool limiter_pop_now = false;
     bool decel_pop_now = false;
+    report_.offload_gain = 0.0f;
     if (custom_audio && car.live) {
         const float redline = car.redline_rpm > 1000.0f ? car.redline_rpm : 7500.0f;
-        const float rpm_ratio = std::clamp(car.rpm / redline, 0.0f, 1.05f);
-        if (rpm_ratio > 0.70f && car.throttle > 0.45f) {
-            const float surge = 1.0f + 0.28f * std::clamp((rpm_ratio - 0.70f) / 0.28f, 0.0f, 1.0f);
-            report_.exhaust_gain *= surge;
-            report_.engine_gain *= 1.0f + 0.14f * std::clamp((rpm_ratio - 0.70f) / 0.28f, 0.0f, 1.0f);
+        const float raw_th = std::clamp(car.raw_throttle >= 0.0f ? car.raw_throttle : car.throttle, 0.0f, 1.0f);
+        if (!smooth_init_) {
+            load_smooth_ = raw_th;
+            rpm_smooth_ = car.rpm;
+            smooth_init_ = true;
+        } else {
+            const float alpha_load = raw_th > load_smooth_ ? 0.36f : 0.14f;
+            load_smooth_ += alpha_load * (raw_th - load_smooth_);
+            rpm_smooth_ += 0.48f * (car.rpm - rpm_smooth_);
         }
-        const bool at_limiter = car.rev_limiter || (car.redline_rpm > 1000.0f && car.rpm >= car.redline_rpm - 140.0f && car.throttle > 0.65f);
+        const float L = std::clamp(load_smooth_, 0.0f, 1.0f);
+        const float rpm_ratio = std::clamp(rpm_smooth_ / redline, 0.0f, 1.05f);
+
+        // Equal-power On-Load (sin) vs Off-Load (cos) crossfade curve.
+        constexpr float kHalfPi = 1.5707963267948966f;
+        const float g_on = std::sin(kHalfPi * L);
+        const float g_off = std::cos(kHalfPi * L);
+
+        const float base_exh = report_.exhaust_gain;
+        if (offload_.loaded()) {
+            // Keep warm exhaust presence at idle/low cruise, surge strongly under WOT load,
+            // and seamlessly hand off to the hollow metallic engine-braking bank on lift-off!
+            const float off_rpm_gate = std::clamp((rpm_ratio - 0.14f) / 0.32f, 0.0f, 1.0f);
+            report_.exhaust_gain = base_exh * (0.24f + 0.86f * g_on);
+            report_.offload_gain = base_exh * (0.82f * g_off * off_rpm_gate);
+        } else {
+            // Without a separate offload.engn, tilt mechanical bay (engine_) vs thick exhaust_ smoothly.
+            report_.exhaust_gain = base_exh * (0.36f + 0.72f * g_on);
+            report_.engine_gain *= (0.82f + 0.28f * g_off);
+        }
+
+        // Camera-aware spectral balance: cockpit muffles raw rear pipe while bringing front intake/valvetrain forward.
+        if (view == SoundView::InCarTarget) {
+            report_.engine_gain *= 1.18f;
+            report_.exhaust_gain *= 0.80f;
+            report_.offload_gain *= 0.90f;
+        } else if (view == SoundView::ChaseTarget) {
+            report_.exhaust_gain *= 1.06f;
+        }
+
+        // High-RPM near-redline urgency surge ("alta quase pra cortar": +28% exhaust roar from 68% -> 100% under load).
+        if (rpm_ratio > 0.68f && L > 0.40f) {
+            const float u = std::clamp((rpm_ratio - 0.68f) / 0.30f, 0.0f, 1.0f) * std::clamp((L - 0.40f) / 0.50f, 0.0f, 1.0f);
+            report_.exhaust_gain *= (1.0f + 0.28f * u);
+            report_.engine_gain *= (1.0f + 0.15f * u);
+        }
+
+        // Architecture-adaptive ignition-cut rev limiter ("corte de giro": 12 Hz V8, 15 Hz turbo, 20 Hz 9k screamer).
+        const bool at_limiter = car.rev_limiter || (car.redline_rpm > 1000.0f && car.rpm >= car.redline_rpm - 140.0f && raw_th > 0.65f);
         if (at_limiter) {
-            const u32 ph = limiter_phase_ & 3u;
+            const u32 period = redline <= 7050.0f ? 5u : redline > 8350.0f ? 3u : 4u;
+            const u32 on_frames = period >= 5u ? 3u : 2u;
+            const u32 ph = limiter_phase_ % period;
+            const u32 cycle = limiter_phase_ / period;
             ++limiter_phase_;
-            if (ph < 2u) {
+            if (ph < on_frames) {
                 // Explosive firing pulse
-                report_.exhaust_gain *= 1.16f;
-                play_rpm = car.rpm * 1.014f;
+                report_.exhaust_gain *= 1.14f;
+                play_rpm = car.rpm * 1.013f;
             } else {
-                // Hard ignition cut (15 Hz RATATATATATA!)
-                report_.exhaust_gain *= 0.14f;
-                report_.engine_gain *= 0.24f;
-                play_rpm = car.rpm * 0.982f;
-                if (ph == 2u && ((limiter_phase_ >> 2) & 1u) == 0u && car.throttle > 0.60f) limiter_pop_now = true;
+                // Hard ignition cut (RATATATATATA!)
+                report_.exhaust_gain *= 0.12f;
+                report_.engine_gain *= 0.22f;
+                report_.offload_gain *= 0.20f;
+                play_rpm = car.rpm * 0.984f;
+                if (ph == on_frames && (cycle & 1u) == 0u && raw_th > 0.60f) limiter_pop_now = true;
             }
         } else {
             limiter_phase_ = 0;
         }
+
+        // Soft-knee bus headroom limiter above 0.92 gain to prevent 16-bit digital clipping.
+        const auto soft_cap = [](float g) -> float {
+            if (g <= 0.92f) return g;
+            return 0.92f + 0.26f * std::tanh((g - 0.92f) * 2.2f);
+        };
+        report_.engine_gain = soft_cap(report_.engine_gain);
+        report_.exhaust_gain = soft_cap(report_.exhaust_gain);
+        report_.offload_gain = soft_cap(report_.offload_gain);
+
         // Trigger staggered lift-off / downshift pops when snapping off high throttle at mid-high RPM.
-        if (prev_throttle_ > 0.55f && car.throttle < 0.15f && rpm_ratio > 0.46f) {
+        if (prev_throttle_ > 0.55f && raw_th < 0.15f && rpm_ratio > 0.44f) {
             random_ = random_ * 1103515245u + 12345u;
             decel_pops_ = 2 + int((random_ >> 16) & 1u);
             decel_pop_cd_ = 3;
         }
         if (decel_pops_ > 0) {
-            if (car.throttle > 0.35f || rpm_ratio < 0.25f) {
+            if (raw_th > 0.35f || rpm_ratio < 0.24f) {
                 decel_pops_ = 0;
             } else if (--decel_pop_cd_ <= 0) {
                 decel_pop_now = true;
                 --decel_pops_;
                 random_ = random_ * 1103515245u + 12345u;
-                decel_pop_cd_ = 7 + int((random_ >> 16) % 7u);
+                decel_pop_cd_ = 6 + int((random_ >> 16) % 7u);
             }
         }
-        prev_throttle_ = car.throttle;
+        prev_throttle_ = raw_th;
     } else {
         limiter_phase_ = 0;
         decel_pops_ = 0;
-        prev_throttle_ = car.throttle;
+        prev_throttle_ = car.raw_throttle >= 0.0f ? car.raw_throttle : car.throttle;
     }
 
     feed(engine_, play_rpm, report_.engine_gain, at_engine, doppler);
     feed(exhaust_, play_rpm, report_.exhaust_gain, at_exhaust, doppler);
+    if (offload_.loaded()) feed(offload_, play_rpm, report_.offload_gain, at_exhaust, doppler);
     feed(wind_, wind_rpm, report_.wind_gain, at_engine, doppler);
     const bool mono = mode == OutputMode::Mono;
-    engine_.step(&mixer_, mono, effects_), exhaust_.step(&mixer_, mono, effects_), wind_.step(&mixer_, mono, effects_);
+    engine_.step(&mixer_, mono, effects_), exhaust_.step(&mixer_, mono, effects_);
+    if (offload_.loaded()) offload_.step(&mixer_, mono, effects_);
+    wind_.step(&mixer_, mono, effects_);
     if (target && sound_log()) {
         const auto& e = engine_.input();
         const auto& x = exhaust_.input();
@@ -718,6 +802,7 @@ void CarSound::stop_loops() {
 void CarSound::stop() {
     engine_.stop(mixer_);
     exhaust_.stop(mixer_);
+    offload_.stop(mixer_);
     wind_.stop(mixer_);
     stop_loops();
 }

@@ -109,6 +109,7 @@ CarSoundState sound_state(const sim::Session& session, size_t i, const RaceSound
     if (tables) s.afterfire_chance = tables->afterfire_chance(session.spec(i).b(0x120), c.p.e.boost_max.host() > 0, spec_figures(session.spec(i)).ps);
     s.rev_limiter = c.rev_limiter != 0;
     s.redline_rpm = float(c.p.e.rev_limit);
+    s.raw_throttle = c.throttle.host();
     // The step's strongest contact as the hit sound's recorder keeps it (0x350328 from the collision
     // step), and the landings as the seam publishes them.
     const sim::collide::Body& body = session.body(i);

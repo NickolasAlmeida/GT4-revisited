@@ -103,12 +103,12 @@ struct InstalledSwap {
 // Resolved relative/absolute sound bank paths under <data_dir>/mods/engine_swaps/sounds/
 // for a given engine (empty fields fall back to the disc's sound_id).
 struct EngineSoundPaths {
-    std::string engine_rel, exhaust_rel;
+    std::string engine_rel, exhaust_rel, offload_rel;
     std::string turbo_rel, blow_off_rel, gear_whine_rel, backfire_rel, backfire2_rel;
-    std::string engine_abs, exhaust_abs;
+    std::string engine_abs, exhaust_abs, offload_abs;
     std::string turbo_abs, blow_off_abs, gear_whine_abs, backfire_abs, backfire2_abs;
     bool any() const {
-        return !engine_rel.empty() || !exhaust_rel.empty() || !turbo_rel.empty() ||
+        return !engine_rel.empty() || !exhaust_rel.empty() || !offload_rel.empty() || !turbo_rel.empty() ||
                !blow_off_rel.empty() || !gear_whine_rel.empty() || !backfire_rel.empty() || !backfire2_rel.empty();
     }
 };

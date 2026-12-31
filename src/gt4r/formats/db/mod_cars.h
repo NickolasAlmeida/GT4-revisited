@@ -94,6 +94,7 @@ struct ModCarDef {
 
     // [sounds] relative to the mod folder. The original sound_id supplies any omitted banks.
     std::string engine_bank;
+    std::string offload_bank;
     std::array<std::string, 4> exhaust_banks;
     audio::EffectPaths effects;
 

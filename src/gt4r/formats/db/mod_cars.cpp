@@ -319,6 +319,7 @@ std::optional<ModCarDef> parse_mod_car(std::string_view text, std::string* error
                 if (path.starts_with('/') || path.find("..") != std::string::npos || path.find(':') != std::string::npos ||
                     path.find('\0') != std::string::npos) skip("Incompatible sound format.");
                 else if (key == "engine") d.engine_bank = path;
+                else if (key == "offload") d.offload_bank = path;
                 else if (key == "exhaust") d.exhaust_banks[0] = path;
                 else if (key.size() == 9 && key.starts_with("exhaust_") && key.back() >= '0' && key.back() <= '3')
                     d.exhaust_banks[size_t(key.back() - '0')] = path;
@@ -1778,6 +1779,7 @@ ModCars ModCars::build_list(SpecDb& db, std::string_view list, const std::map<in
             if (!it->second) sound_error(bank, "Missing or invalid bank");
         };
         check_bank(d->engine_bank);
+        check_bank(d->offload_bank);
         for (auto& bank : d->exhaust_banks) check_bank(bank);
         if (before && before->def(d->label)) {
             st.label = d->label, st.name = d->name, st.donor = d->donor;

@@ -854,8 +854,10 @@ private:
 
         std::shared_ptr<const gt3r::sound::EngineBank> eng_bank;
         std::shared_ptr<const gt3r::sound::EngineBank> exh_bank;
+        std::shared_ptr<const gt3r::sound::EngineBank> off_bank;
         if (!rev_sounds_.engine_abs.empty()) eng_bank = audio::read_mod_bank(rev_sounds_.engine_abs);
         if (!rev_sounds_.exhaust_abs.empty()) exh_bank = audio::read_mod_bank(rev_sounds_.exhaust_abs);
+        if (!rev_sounds_.offload_abs.empty()) off_bank = audio::read_mod_bank(rev_sounds_.offload_abs);
 
         // Fall back to disc banks for this engine's sound_id if custom .engn hasn't been generated yet.
         if ((!eng_bank || !exh_bank) && app.vfs() && eng.sound_id > 0) {
@@ -881,6 +883,8 @@ private:
         }
         if (eng_bank) rev_eng_player_.set_bank(std::move(eng_bank));
         if (exh_bank) rev_exh_player_.set_bank(std::move(exh_bank));
+        if (off_bank) rev_off_player_.set_bank(std::move(off_bank));
+        else rev_off_player_.set_bank({});
 
         // Start turbo spool loop if available for turbo engines.
         if (eng.aspiration == "turbo" && !rev_sounds_.turbo_abs.empty()) {
@@ -971,8 +975,14 @@ private:
         constexpr double kStep = 1.0 / 60.0;
         while (rev_step_acc_ >= kStep) {
             rev_step_acc_ -= kStep;
-            const s16 eng_vol = s16(std::clamp(int(std::lround((0.35f + 0.55f * load) * 0x2600)), 0, 0x3FFF));
-            const s16 exh_vol = s16(std::clamp(int(std::lround((0.45f + 0.55f * load) * 0x3200)), 0, 0x3FFF));
+            const float L = std::clamp(load, 0.0f, 1.0f);
+            constexpr float kHalfPi = 1.5707963267948966f;
+            const float g_on = std::sin(kHalfPi * L);
+            const float g_off = std::cos(kHalfPi * L);
+            const float rpm_frac = std::clamp((rev_rpm_ - idle) / std::max(1000.0f, redline - idle), 0.0f, 1.0f);
+            const s16 eng_vol = s16(std::clamp(int(std::lround((0.35f + 0.58f * g_on) * 0x2600)), 0, 0x3FFF));
+            const s16 exh_vol = s16(std::clamp(int(std::lround((0.24f + 0.84f * g_on) * 0x3400)), 0, 0x3FFF));
+            const s16 off_vol = s16(std::clamp(int(std::lround((0.80f * g_off * rpm_frac) * 0x3000)), 0, 0x3FFF));
             if (rev_eng_player_.loaded()) {
                 rev_eng_player_.input().rpm = int(rev_rpm_);
                 rev_eng_player_.input().left = rev_eng_player_.input().right = eng_vol;
@@ -984,6 +994,12 @@ private:
                 rev_exh_player_.input().left = rev_exh_player_.input().right = exh_vol;
                 rev_exh_player_.input().dry = false;
                 rev_exh_player_.step(&app.audio().voices());
+            }
+            if (rev_off_player_.loaded()) {
+                rev_off_player_.input().rpm = int(rev_rpm_);
+                rev_off_player_.input().left = rev_off_player_.input().right = off_vol;
+                rev_off_player_.input().dry = false;
+                rev_off_player_.step(&app.audio().voices());
             }
             if (rev_turbo_voice_.valid()) {
                 const float boost_frac = std::clamp((rev_rpm_ - idle) / std::max(1000.0f, redline - idle), 0.0f, 1.0f) * load;
@@ -1000,6 +1016,7 @@ private:
         if (m) {
             rev_eng_player_.stop(*m);
             rev_exh_player_.stop(*m);
+            rev_off_player_.stop(*m);
             if (rev_turbo_voice_.valid()) m->stop(rev_turbo_voice_);
         }
         rev_turbo_voice_ = {};
@@ -1189,6 +1206,7 @@ private:
     swap::EngineSoundPaths rev_sounds_;
     audio::LayerPlayer rev_eng_player_;
     audio::LayerPlayer rev_exh_player_;
+    audio::LayerPlayer rev_off_player_;
     audio::EffectBank rev_turbo_bank_;
     gt3r::VoiceId rev_turbo_voice_;
     gt3r::VoiceMixer* rev_mixer_ = nullptr;

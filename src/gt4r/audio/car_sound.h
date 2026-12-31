@@ -59,7 +59,7 @@ struct CarSoundFiles {
     std::string exhaust; // "sound/normal0/00123"
     // Where Spec II's program has a car's exhaust, with a turbo or without: "sound/exh0/00123".
     static std::string shared_exhaust(int id, int index);
-    std::string mod_engine, mod_exhaust; // selected host banks. Disc paths above remain the fallbacks.
+    std::string mod_engine, mod_exhaust, mod_offload; // selected host banks. Disc paths above remain the fallbacks.
     EffectPaths recordings;
     int variant_index() const { return muffler + (turbo ? 4 : 0); }
 };
@@ -137,6 +137,7 @@ struct CarSoundState {
     float afterfire_chance = 0;
     bool rev_limiter = false;           // ignition/fuel cut active at redline (for motorsport corte de giro)
     float redline_rpm = 0;              // engine rev limit RPM (0: unknown)
+    float raw_throttle = -1.0f;         // raw driver pedal throttle 0..1 (-1: derive from throttle)
     float contact = 0;                  // the strongest contact this step, 0..1 (under 0.2: none)
     int contact_kind = 0;               // 0, 1, 2: which of the three contact sounds
     std::array<WheelSoundState, 4> wheels{}; // front left, front right, rear left, rear right
@@ -229,7 +230,7 @@ public:
         banks_ = std::move(banks);
         effect_cache_ = std::move(effects);
     }
-    bool loaded() const { return engine_.loaded() || exhaust_.loaded(); }
+    bool loaded() const { return engine_.loaded() || exhaust_.loaded() || offload_.loaded(); }
     const CarSoundFiles& files() const { return files_; }
 
     // The race's tables and levels (flat ones until set).
@@ -245,7 +246,7 @@ public:
         float doppler = 1;
         int engine_level = 0, exhaust_level = 0; // 0..127
         Placement engine, body, exhaust;
-        float engine_gain = 0, exhaust_gain = 0, wind_gain = 0; // before the two sides' shares
+        float engine_gain = 0, exhaust_gain = 0, offload_gain = 0, wind_gain = 0; // before the two sides' shares
         float wind_rpm = 0;
         float turbine = 0, whine = 0, cabin = 0;
         std::array<std::array<float, 10>, 4> wheel{}; // each wheel's ten held notes
@@ -257,9 +258,10 @@ public:
     const race::ExhaustFlames& flames() const { return flames_; }
     // Back to the flame object's start (a replay of the run steps it again from the recorded inputs).
     void restart_flames() { flames_.reset(); }
-    // The three layer players: the engine's, the exhaust's, the wind's.
+    // The layer players: engine (intake/bay), exhaust (on-load WOT), offload (decel/engine-brake), wind.
     const LayerPlayer& engine() const { return engine_; }
     const LayerPlayer& exhaust() const { return exhaust_; }
+    const LayerPlayer& offload() const { return offload_; }
     const LayerPlayer& wind() const { return wind_; }
 
     // The held notes of a wheel, in the order of Report::wheel.
@@ -293,7 +295,7 @@ private:
     std::shared_ptr<SoundLibrary> library_;
     std::shared_ptr<const RaceMix> mix_;
     CarSoundFiles files_;
-    LayerPlayer engine_, exhaust_, wind_;
+    LayerPlayer engine_, exhaust_, offload_, wind_;
     std::shared_ptr<EngineBanks> banks_;
     std::shared_ptr<EffectCache> effect_cache_;
     bool wind_tried_ = false;
@@ -302,6 +304,9 @@ private:
     u32 random_ = 0x2545F491;
     u32 limiter_phase_ = 0;
     float prev_throttle_ = 0.0f;
+    float load_smooth_ = 0.0f;
+    float rpm_smooth_ = 0.0f;
+    bool smooth_init_ = false;
     int decel_pops_ = 0;
     int decel_pop_cd_ = 0;
     int heart_count_ = 0;

@@ -173,6 +173,7 @@ EngineSoundPaths resolve_engine_sounds(const std::string& data_dir, const Engine
     const std::string slug = layout_sound_slug(engine.layout);
     pick({engine.id + "_engine.engn", slug + "_engine.engn"}, sp.engine_rel, sp.engine_abs);
     pick({engine.id + "_exhaust.engn", slug + "_exhaust.engn"}, sp.exhaust_rel, sp.exhaust_abs);
+    pick({engine.id + "_offload.engn", slug + "_offload.engn"}, sp.offload_rel, sp.offload_abs);
 
     if (engine.aspiration == "turbo") {
         pick({engine.id + "_turbo.wav", slug + "_turbo.wav", "turbo_spool.wav"}, sp.turbo_rel, sp.turbo_abs);
@@ -679,6 +680,7 @@ std::string format_swap_ini(const SwapRequest& req, const db::ModCarDef* base_mo
         out << "\n[sounds]\n";
         if (!sounds->engine_rel.empty()) out << "engine = " << sounds->engine_rel << "\n";
         if (!sounds->exhaust_rel.empty()) out << "exhaust = " << sounds->exhaust_rel << "\n";
+        if (!sounds->offload_rel.empty()) out << "offload = " << sounds->offload_rel << "\n";
         if (!sounds->turbo_rel.empty()) out << "turbo = " << sounds->turbo_rel << "\n";
         if (!sounds->blow_off_rel.empty()) out << "blow_off = " << sounds->blow_off_rel << "\n";
         if (!sounds->gear_whine_rel.empty()) out << "gear_whine = " << sounds->gear_whine_rel << "\n";
