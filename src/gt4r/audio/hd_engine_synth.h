@@ -66,9 +66,12 @@ struct HdEngineBank {
     float idle_rpm = 950.0f;
     float redline_rpm = 7500.0f;
     float master_gain = 1.0f;
-    u32 flags = 0; // bit 0: has_int, bit 1: has_ext_off, bit 2: has_limiter, bit 3: boosted
+    u32 flags = 0; // bit 0: has_int, bit 1: has_ext_off, bit 2: has_limiter, bit 3: boosted, bit 4: baked_whine, bit 5: baked_turbo
     std::vector<HdEngineTrack> tracks;
     std::vector<s16> pcm;
+
+    bool has_baked_whine() const { return (flags & 0x10u) != 0; }
+    bool has_baked_turbo() const { return (flags & 0x20u) != 0; }
 
     bool has_bank(HdTrackBank b) const {
         for (const auto& t : tracks)
@@ -184,6 +187,16 @@ public:
         return bank_ != nullptr;
     }
 
+    bool has_baked_whine() const {
+        std::lock_guard lock(mutex_);
+        return bank_ && bank_->has_baked_whine();
+    }
+
+    bool has_baked_turbo() const {
+        std::lock_guard lock(mutex_);
+        return bank_ && bank_->has_baked_turbo();
+    }
+
     void set_state(const HdEngineState& s) {
         std::lock_guard lock(mutex_);
         target_ = s;
@@ -228,17 +241,19 @@ public:
         const s16* pcm = bank->pcm.data();
         const float master = bank->master_gain * global_scale;
 
-        // Cutoff frequency for 2-pole SVF throttle/cabin filter
+        // Cytomic TPT/ZDF 2-pole SVF coefficients (unconditionally stable up to Nyquist, zero warping/ringing!)
         const float cut_hz_target = [&] {
             const float rpm_u = std::clamp(cur_rpm_ / std::max(2500.0f, redline), 0.0f, 1.0f);
-            // Exterior opens wide up to 16.5 kHz under WOT; off-throttle closes warmly; cockpit rolls off harsh highs.
-            const float ext_hz = 2800.0f + 9800.0f * cur_load_ + 4200.0f * rpm_u;
-            const float int_hz = 1900.0f + 6200.0f * cur_load_ + 3000.0f * rpm_u;
-            return std::clamp(ext_hz * (1.0f - cur_int_) + int_hz * cur_int_, 1400.0f, 17500.0f);
+            // Exterior opens wide up to 18.5 kHz under WOT; off-throttle closes warmly; cockpit rolls off harsh highs.
+            const float ext_hz = 2600.0f + 11200.0f * cur_load_ + 4500.0f * rpm_u;
+            const float int_hz = 1900.0f + 6800.0f * cur_load_ + 3200.0f * rpm_u;
+            return std::clamp(ext_hz * (1.0f - cur_int_) + int_hz * cur_int_, 1400.0f, 18500.0f);
         }();
-        // Precompute SVF coeff once per audio block (smooth & cheap!)
-        const float svf_f = std::min(1.15f, 2.0f * std::sin(3.14159265f * cut_hz_target / kRate));
-        constexpr float kSvfQ = 0.85f; // gentle musical resonance without ringing
+        const float g_svf = std::tan(3.14159265f * cut_hz_target / kRate);
+        constexpr float k_svf = 1.25f; // damping 1/Q (Q = 0.80 -> smooth musical roll-off, zero resonance ringing)
+        const float a1_svf = 1.0f / (1.0f + g_svf * (g_svf + k_svf));
+        const float a2_svf = g_svf * a1_svf;
+        const float a3_svf = g_svf * a2_svf;
 
         // Ignition-cut limiter frequency scaled by redline (~13-18 Hz crisp motorsport stutter)
         const float lim_hz = redline <= 7000.0f ? 13.5f : redline >= 8500.0f ? 18.0f : 15.5f;
@@ -282,16 +297,19 @@ public:
             const float w_on = std::sin(kHalfPi * cur_load_);
             const float w_off = std::cos(kHalfPi * cur_load_);
             // At idle (<16% redline), hold On-Load warm idle steady so the engine never drops silent.
+            // Subtle 0.08x safety bleed on On-Load during coast prevents any digital silence dropout.
             const float off_gate = std::clamp((rpm_u - 0.14f) / 0.18f, 0.0f, 1.0f);
-            const float ext_on_w = (1.0f - cur_int_) * (w_on + (1.0f - off_gate) * w_off * 0.75f + (has_ext_off_ ? 0.0f : w_off * off_gate * 0.55f));
+            const float ext_on_bleed = has_ext_off_ ? 0.08f : 0.55f;
+            const float int_on_bleed = has_int_off_ ? 0.08f : 0.55f;
+            const float ext_on_w = (1.0f - cur_int_) * (w_on + (1.0f - off_gate) * w_off * 0.78f + w_off * off_gate * ext_on_bleed);
             const float ext_off_w = (1.0f - cur_int_) * w_off * off_gate;
             const float int_on_w = has_int_on_
-                                       ? cur_int_ * (w_on + (1.0f - off_gate) * w_off * 0.75f + (has_int_off_ ? 0.0f : w_off * off_gate * 0.55f))
+                                       ? cur_int_ * (w_on + (1.0f - off_gate) * w_off * 0.78f + w_off * off_gate * int_on_bleed)
                                        : 0.0f;
             const float int_off_w = has_int_off_ ? (cur_int_ * w_off * off_gate) : 0.0f;
             // If bank has no dedicated Int tracks, route Ext through cockpit filter cleanly!
             const float ext_fallback_int = has_int_on_ ? 0.0f : cur_int_;
-            const float fin_ext_on = ext_on_w + ext_fallback_int * (w_on + (1.0f - off_gate) * w_off * 0.75f + (has_ext_off_ ? 0.0f : w_off * off_gate * 0.55f));
+            const float fin_ext_on = ext_on_w + ext_fallback_int * (w_on + (1.0f - off_gate) * w_off * 0.78f + w_off * off_gate * ext_on_bleed);
             const float fin_ext_off = ext_off_w + ext_fallback_int * w_off * off_gate;
 
             float sum_l = 0.0f, sum_r = 0.0f;
@@ -317,8 +335,8 @@ public:
                     rate = (eff_rpm / tr.root_rpm);
                     break;
                 case HdTrackBank::Limiter:
-                    g = cur_lim_ * tr.base_gain;
-                    rate = std::clamp(eff_rpm / tr.root_rpm, 0.75f, 1.35f) * (1.0f - cur_int_ + cur_int_ * 0.85f);
+                    g = cur_lim_ * tr.base_gain * (1.0f - cur_int_ * 0.18f);
+                    rate = std::clamp(eff_rpm / tr.root_rpm, 0.75f, 1.35f);
                     break;
                 case HdTrackBank::Turbo:
                     g = tgt.turbo_level * tr.base_gain;
@@ -367,19 +385,23 @@ public:
                 phases_[i] = ph;
             }
 
-            // 2-pole State-Variable dynamic Low-Pass Filter (opens crisply under WOT, warms on coast/cockpit!)
-            svf_l_lp_ += svf_f * svf_l_bp_;
-            const float hp_l = sum_l - svf_l_lp_ - kSvfQ * svf_l_bp_;
-            svf_l_bp_ += svf_f * hp_l;
+            // Cytomic TPT/ZDF 2-pole dynamic Low-Pass Filter (zero Nyquist warping, opens crisply under WOT!)
+            const float v3_l = sum_l - svf_l_lp_;
+            const float v1_l = a1_svf * svf_l_bp_ + a2_svf * v3_l;
+            const float v2_l = svf_l_lp_ + a2_svf * svf_l_bp_ + a3_svf * v3_l;
+            svf_l_bp_ = 2.0f * v1_l - svf_l_bp_;
+            svf_l_lp_ = 2.0f * v2_l - svf_l_lp_;
 
-            svf_r_lp_ += svf_f * svf_r_bp_;
-            const float hp_r = sum_r - svf_r_lp_ - kSvfQ * svf_r_bp_;
-            svf_r_bp_ += svf_f * hp_r;
+            const float v3_r = sum_r - svf_r_lp_;
+            const float v1_r = a1_svf * svf_r_bp_ + a2_svf * v3_r;
+            const float v2_r = svf_r_lp_ + a2_svf * svf_r_bp_ + a3_svf * v3_r;
+            svf_r_bp_ = 2.0f * v1_r - svf_r_bp_;
+            svf_r_lp_ = 2.0f * v2_r - svf_r_lp_;
 
             // Subtle analog saturation + near-redline harmonic bite under full throttle!
-            const float drive = 1.0f + 0.32f * cur_load_ * (0.4f + 0.6f * rpm_u);
-            const float sat_l = std::tanh(svf_l_lp_ * drive) / std::tanh(drive);
-            const float sat_r = std::tanh(svf_r_lp_ * drive) / std::tanh(drive);
+            const float drive = 1.0f + 0.30f * cur_load_ * (0.4f + 0.6f * rpm_u);
+            const float sat_l = std::tanh(v2_l * drive) / std::tanh(drive);
+            const float sat_r = std::tanh(v2_r * drive) / std::tanh(drive);
 
             // Stereo early-reflection exhaust/track space (11ms & 19ms crossed reflections -> Assetto Corsa width!)
             const float refl_l = amb_r_[(amb_pos_ + kAmbLen - 528) & (kAmbLen - 1)] * 0.14f +
@@ -501,6 +523,7 @@ private:
     void ensure_open_locked() {
         if (tried_open_) return;
         tried_open_ = true;
+        scratch_live_.reserve(16);
         const SDL_AudioSpec spec{SDL_AUDIO_F32, 2, int(HdEngineSynth::kRate)};
         stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, &HdAudioBus::audio_cb, this);
         if (stream_) {
@@ -518,12 +541,11 @@ private:
     }
 
     void feed(SDL_AudioStream* stream, size_t total_frames) {
-        std::vector<std::shared_ptr<HdEngineSynth>> live;
+        scratch_live_.clear();
         {
             std::lock_guard lock(mutex_);
-            live.reserve(sources_.size());
             for (const auto& e : sources_)
-                if (auto s = e.synth.lock()) live.push_back(std::move(s));
+                if (auto s = e.synth.lock()) scratch_live_.push_back(std::move(s));
         }
         const float master = master_gain_.load(std::memory_order_relaxed);
         constexpr size_t kChunk = 512;
@@ -532,8 +554,8 @@ private:
         while (left > 0) {
             const size_t n = std::min(kChunk, left);
             std::fill_n(buf, n * 2, 0.0f);
-            if (!live.empty() && master > 1e-5f) {
-                for (const auto& s : live) s->render(buf, n, master);
+            if (!scratch_live_.empty() && master > 1e-5f) {
+                for (const auto& s : scratch_live_) s->render(buf, n, master);
                 for (size_t i = 0; i < n * 2; ++i) {
                     float v = buf[i];
                     if (v > 0.92f) v = 0.92f + 0.075f * std::tanh((v - 0.92f) * 4.0f);
@@ -544,10 +566,12 @@ private:
             SDL_PutAudioStreamData(stream, buf, int(n * 2 * sizeof(float)));
             left -= n;
         }
+        scratch_live_.clear();
     }
 
     std::mutex mutex_;
     std::vector<Entry> sources_;
+    std::vector<std::shared_ptr<HdEngineSynth>> scratch_live_;
     u32 next_id_ = 1;
     std::atomic<float> master_gain_{0.85f};
     SDL_AudioStream* stream_ = nullptr;

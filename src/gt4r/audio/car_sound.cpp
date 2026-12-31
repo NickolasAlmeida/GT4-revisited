@@ -677,7 +677,12 @@ void CarSound::update(const CarSoundState& car, const SoundListener& listener, b
         prev_throttle_ = car.raw_throttle >= 0.0f ? car.raw_throttle : car.throttle;
     }
 
-    if (hd_synth_ && hd_synth_->loaded()) {
+    const bool hd_active = hd_synth_ && hd_synth_->loaded();
+    if (hd_active) {
+        // Re-register on HdAudioBus if we are resuming after RaceSound::pause() / CarSound::stop()!
+        if (car.live && hd_aux_id_ == 0) {
+            hd_aux_id_ = HdAudioBus::instance().add(hd_synth_);
+        }
         // Drive 48 kHz Stereo Float FMOD-style HD Engine Synthesizer directly (bypassing PS2 ADPCM)!
         const float raw_th = std::clamp(car.raw_throttle >= 0.0f ? car.raw_throttle : car.throttle, 0.0f, 1.0f);
         const bool in_car = (view == SoundView::InCarTarget);
@@ -692,10 +697,15 @@ void CarSound::update(const CarSoundState& car, const SoundListener& listener, b
         hs.in_car = in_car;
         hs.doppler = doppler;
         // Scale cleanly with VoiceMixer master & Effects bus gain so in-game volume sliders work natively!
-        HdAudioBus::instance().set_master_gain(mixer_.master_volume() * mixer_.bus_gain(gt3r::VoiceBus::Effects) * 1.45f);
-        const float hd_level = std::clamp(base_gain * 1.15f, 0.0f, 1.45f);
-        hs.gain_l = pat.left * hd_level;
-        hs.gain_r = pat.right * hd_level;
+        HdAudioBus::instance().set_master_gain(mixer_.master_volume() * mixer_.bus_gain(gt3r::VoiceBus::Effects) * 1.25f);
+        const float hd_level = std::clamp(base_gain * 1.05f, 0.0f, 1.25f);
+        // Never feed SurroundCue's phase-inverted negative signs into stereo HD tracks; respect Mono mode cleanly.
+        if (mode == OutputMode::Mono) {
+            hs.gain_l = hs.gain_r = 0.7071f * hd_level;
+        } else {
+            hs.gain_l = std::fabs(pat.left) * hd_level;
+            hs.gain_r = std::fabs(pat.right) * hd_level;
+        }
         hs.turbo_level = car.live ? std::clamp(float(car.turbine_level) / 128.0f, 0.0f, 1.0f) : 0.0f;
         hs.turbo_pitch = std::clamp(float(car.turbine_pitch) / 6144.0f, 0.45f, 2.2f);
         hd_synth_->set_state(hs);
@@ -718,17 +728,22 @@ void CarSound::update(const CarSoundState& car, const SoundListener& listener, b
     if (!effects_) return;
 
     // The turbo's spool and the gearbox's whine, at the engine.
-    report_.turbine = g_engine * gain(SoundChannel::Turbine) * float(car.live ? car.turbine_level : 0) / 128.0f;
+    // Suppress SPU2 turbine/whine when the .hdeng AC bank already has them baked into its multi-track stems!
+    const bool suppress_spu_turbo = hd_active && hd_synth_->has_baked_turbo();
+    const bool suppress_spu_whine = hd_active && hd_synth_->has_baked_whine();
+    report_.turbine = suppress_spu_turbo ? 0.0f : g_engine * gain(SoundChannel::Turbine) * float(car.live ? car.turbine_level : 0) / 128.0f;
     send(turbine_, turbine_fx_, report_.turbine, at_engine, float(car.turbine_pitch) / 6144.0f);
     {
         float level = 0, pitch = 1.0f;
-        if (car.live && car.whine_given) {
-            level = car.whine_level, pitch = car.whine_pitch;
-        } else if (car.live && (car.gear_whine || files_.whine) && car.clutch != 0 && k.whine_torque > 0 && car.low_ratio != 0) {
-            const float torque = std::min(std::fabs(car.drive_torque), k.whine_torque);
-            const float x = std::fabs(torque * car.gear_ratio / (k.whine_torque * car.low_ratio));
-            level = k.whine_gain_lo + (k.whine_gain_hi - k.whine_gain_lo) * x;
-            pitch = k.whine_pitch_lo + k.whine_pitch_rate * std::fabs(car.shaft_speed);
+        if (!suppress_spu_whine) {
+            if (car.live && car.whine_given) {
+                level = car.whine_level, pitch = car.whine_pitch;
+            } else if (car.live && (car.gear_whine || files_.whine) && car.clutch != 0 && k.whine_torque > 0 && car.low_ratio != 0) {
+                const float torque = std::min(std::fabs(car.drive_torque), k.whine_torque);
+                const float x = std::fabs(torque * car.gear_ratio / (k.whine_torque * car.low_ratio));
+                level = k.whine_gain_lo + (k.whine_gain_hi - k.whine_gain_lo) * x;
+                pitch = k.whine_pitch_lo + k.whine_pitch_rate * std::fabs(car.shaft_speed);
+            }
         }
         report_.whine = g_engine * gain(SoundChannel::GearWhine) * level;
         send(whine_, whine_fx_, report_.whine, at_engine, doppler * pitch);

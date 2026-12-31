@@ -866,7 +866,7 @@ private:
                 if (!rev_hd_synth_) rev_hd_synth_ = std::make_shared<audio::HdEngineSynth>();
                 rev_hd_synth_->set_bank(std::move(hd_bank));
                 audio::HdAudioBus::instance().set_master_gain(
-                    app.audio().voices().master_volume() * app.audio().voices().bus_gain(gt3r::VoiceBus::Effects) * 1.45f);
+                    app.audio().voices().master_volume() * app.audio().voices().bus_gain(gt3r::VoiceBus::Effects) * 1.25f);
                 rev_hd_aux_id_ = audio::HdAudioBus::instance().add(rev_hd_synth_);
             }
         }
@@ -900,8 +900,9 @@ private:
             else rev_off_player_.set_bank({});
         }
 
-        // Start turbo spool loop if available for turbo engines.
-        if (eng.aspiration == "turbo" && !rev_sounds_.turbo_abs.empty()) {
+        // Start turbo spool loop only if not already baked into the .hdeng Assetto Corsa bank.
+        const bool hd_baked_turbo = rev_hd_synth_ && rev_hd_synth_->loaded() && rev_hd_synth_->has_baked_turbo();
+        if (!hd_baked_turbo && eng.aspiration == "turbo" && !rev_sounds_.turbo_abs.empty()) {
             try {
                 const std::vector<s16> pcm = audio::read_recording(rev_sounds_.turbo_abs, 44100);
                 rev_turbo_bank_ = audio::make_car_effect(pcm, true);
@@ -1002,15 +1003,18 @@ private:
             const s16 exh_vol = s16(std::clamp(int(std::lround((idle_hold * g_off + 1.02f * g_on + 0.06f * g_off * off_gate) * 0x3400)), 0, 0x3FFF));
             const s16 off_vol = s16(std::clamp(int(std::lround((0.76f * g_off * off_gate) * 0x3400)), 0, 0x3FFF));
             if (rev_hd_synth_ && rev_hd_synth_->loaded()) {
+                const bool in_lim = (t >= 2.95 && t < 3.45);
                 audio::HdEngineState hs;
                 hs.live = true;
-                hs.rpm = rev_rpm_;
-                hs.throttle = std::clamp(load, 0.0f, 1.0f);
+                // Feed steady redline + full throttle during rev-limiter so HdEngineSynth runs its clean
+                // sample-exact ignition cut without colliding with the legacy 60 Hz load toggle.
+                hs.rpm = in_lim ? redline : rev_rpm_;
+                hs.throttle = in_lim ? 1.0f : std::clamp(load, 0.0f, 1.0f);
                 hs.redline_rpm = redline;
-                hs.rev_limiter = (t >= 2.95 && t < 3.45);
+                hs.rev_limiter = in_lim;
                 hs.in_car = false;
                 hs.doppler = 1.0f;
-                hs.gain_l = hs.gain_r = 0.85f;
+                hs.gain_l = hs.gain_r = 0.72f;
                 rev_hd_synth_->set_state(hs);
             } else {
                 if (rev_eng_player_.loaded()) {
