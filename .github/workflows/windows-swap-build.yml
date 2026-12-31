@@ -50,12 +50,16 @@ jobs:
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       - name: Build gt4r, gt4tool, gt4r_tests
+        shell: pwsh
         run: |
           ccache -z
           cmake --build build --target gt4r gt4tool gt4r_tests
+          $rc = $LASTEXITCODE
           ccache -sv
+          if ($rc -ne 0) { exit $rc }
 
       - name: Save ccache
+        if: always()
         timeout-minutes: 10
         continue-on-error: true
         uses: actions/cache/save@v4
@@ -64,7 +68,10 @@ jobs:
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       - name: Run Engine Swap & Unit Tests
-        run: ctest --test-dir build -C Release --output-on-failure --verbose
+        shell: pwsh
+        run: |
+          Get-ChildItem build -Recurse -Filter "SDL3.dll" | Select-Object -First 1 | ForEach-Object { Copy-Item $_.FullName build/ -Force }
+          ctest --test-dir build -C Release --output-on-failure --verbose
 
       - name: Stage Windows binaries
         shell: pwsh
