@@ -132,8 +132,11 @@ TEST(engine_swap_format_and_install_roundtrip) {
     CHECK(std::filesystem::exists(dir / "mods" / "engine_swaps" / "mod.ini"));
 
     // Verify generated INI parses cleanly through GT4 Revisited's real mod car parser.
-    std::ifstream in(res.ini_path, std::ios::binary);
-    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string text;
+    {
+        std::ifstream in(res.ini_path, std::ios::binary);
+        text.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    }
     std::string perr;
     std::vector<std::string> warns;
     const auto parsed = db::parse_mod_car(text, &perr, &warns);
